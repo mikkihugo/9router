@@ -558,8 +558,43 @@ export function hoistToolResultImages(body) {
 
 export function prepareClaudeRequest(body, provider = null, apiKey = null, connectionId = null, rawHeaders = null, sessionId = null) {
   // Older MiniMax models reject output_config, while M4 accepts output_config.effort.
-  if (PROVIDERS[provider]?.quirks?.dropOutputConfig && body.model !== "MiniMax-M4") {
+  // Fork: M3.1 (and M4 id variants) document output_config.effort too.
+  if (PROVIDERS[provider]?.quirks?.dropOutputConfig && body.model !== "MiniMax-M4"
+      && !/minimax-m(?:4|3\.1)/i.test(String(body.model || ""))) {
     delete body.output_config;
+  }
+
+  // MiniMax's Anthropic-compatible API rejects Claude Code's tool_addition
+  // content blocks with HTTP 400; strip them and hoist any new tool definitions
+  // before message and tool normalization runs.
+  if (provider === "minimax" || provider === "minimax-cn" || provider === "minimax-code" || provider === "minimax-code-global") {
+    const tools = Array.isArray(body.tools) ? [...body.tools] : [];
+    const stripToolAdditions = (content) => {
+      if (!Array.isArray(content)) return content;
+      const kept = content.filter((b) => b?.type !== "tool_addition");
+      if (kept.length !== content.length) {
+        for (const b of content) {
+          if (b?.type === "tool_addition") {
+            const def = b.tool?.definition;
+            if (def?.name && !tools.some((t) => t?.name === def.name)) {
+              tools.push({
+                name: def.name,
+                description: def.description || "",
+                input_schema: def.input_schema || { type: "object", properties: {} },
+              });
+            }
+          }
+        }
+      }
+      return kept.length ? kept : "";
+    };
+    body.system = stripToolAdditions(body.system);
+    if (Array.isArray(body.messages)) {
+      body.messages = body.messages
+        .map((m) => ({ ...m, content: stripToolAdditions(m.content) }))
+        .filter((m) => m.content !== "");
+    }
+    if (tools.length > 0) body.tools = tools;
   }
 
   // Claude Code puts a `context_management` block (context-editing strategy) in

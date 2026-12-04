@@ -273,7 +273,7 @@ function stripAll(body) {
 }
 
 // Apply unified thinking config to body in the resolved provider-native format.
-function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false) {
+function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false, targetFormat = "") {
   const none = cfg.mode === "none";
   const canDisable = caps.thinkingCanDisable !== false;
   // Model cannot disable thinking → clamp "none" to minimal effort instead.
@@ -394,8 +394,20 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       break;
     }
     case "minimax": {
-      // M3 adaptive; M2.x cannot disable (handled via canDisable clamp).
-      body.thinking = { type: none && canDisable ? "disabled" : "adaptive" };
+      // M4 and M3.1 support adaptive thinking with explicit effort; neither can
+      // disable thinking, so "none"/"minimal" clamp to "low" and "auto" to "high".
+      if (/minimax-m(?:4|3\.1)/i.test(model)) {
+        body.thinking = { type: "adaptive" };
+        const rawLevel = none ? "low" : toLevel(eff);
+        if (rawLevel) {
+          const level = rawLevel === "auto" ? "high" : rawLevel === "minimal" ? "low" : rawLevel;
+          if (targetFormat === "openai") body.reasoning_effort = level;
+          else body.output_config = { effort: level };
+        }
+      } else {
+        // M3 adaptive; M2.x cannot disable (handled via canDisable clamp).
+        body.thinking = { type: none && canDisable ? "disabled" : "adaptive" };
+      }
       break;
     }
     case "hunyuan": {
@@ -481,6 +493,6 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
   stripAll(body);
-  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider));
+  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), targetFormat);
   return body;
 }
