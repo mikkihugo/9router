@@ -6,7 +6,7 @@ import { cleanupProviderConnections, getSettings, updateSettings, getApiKeys } f
 import {
   enableTunnel, enableTailscale,
   isTunnelManuallyDisabled, isTunnelReconnecting, isTailscaleReconnecting,
-  getTunnelService, getTailscaleService, setTunnelUnexpectedExitCallback,
+  getTunnelService, getTunnelStatus, probeCloudflareAlive, getTailscaleService, setTunnelUnexpectedExitCallback,
   killCloudflared, isCloudflaredRunning, ensureCloudflared,
   isTailscaleRunning, isTailscaleRunningStrict, isDaemonAlive, startFunnel,
   checkInternet,
@@ -176,21 +176,24 @@ async function safeRestartTunnel(reason) {
   if (svc.spawnInProgress) return;
 
   const force = FORCE_RESTART_REASONS.test(reason);
-
-  // Process alive = trust cloudflared (self-reconnects via --retries 99, keeps same URL).
-  // Killing a live process on network change drops the tunnel and rotates the quick-tunnel URL.
-  if (isCloudflaredRunning()) return;
+  const cancelToken = svc.cancelToken;
 
   if (!force && Date.now() - svc.lastRestartAt < RESTART_COOLDOWN_MS) {
     console.log(`[Tunnel] degraded but cooldown active, skip (${reason})`);
     return;
   }
   if (!await checkInternet()) return;
+  if (isCloudflaredRunning()) {
+    const { tunnelUrl, publicUrl } = await getTunnelStatus();
+    const healthy = await Promise.all([tunnelUrl, publicUrl].map(probeCloudflareAlive));
+    if (healthy.some(Boolean)) return;
+  }
+  if (cancelToken.cancelled || svc.cancelToken !== cancelToken || svc.spawnInProgress) return;
 
   console.log(`[Tunnel] safeRestart (${reason}) — tunnel unreachable${force ? " [force]" : ""}`);
   try {
-    await enableTunnel();
     svc.lastRestartAt = Date.now();
+    await enableTunnel();
     console.log("[Tunnel] restart success");
   } catch (err) {
     if (!/cloudflared killed|tunnel cancelled/.test(err.message)) {
