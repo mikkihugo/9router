@@ -57,6 +57,7 @@ export default function ClaudeToolCard({
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [ccFilterNaming, setCcFilterNaming] = useState(false);
   const [exaMcpEnabled, setExaMcpEnabled] = useState(false);
+  const [searchMcpEnabled, setSearchMcpEnabled] = useState(false);
   const [autoCompactWindow, setAutoCompactWindow] = useState("");
   const [oneMContext, setOneMContext] = useState(false);
   const hasInitializedModels = useRef(false);
@@ -101,6 +102,7 @@ export default function ClaudeToolCard({
     if (initialStatus) {
       setClaudeStatus(initialStatus);
       setExaMcpEnabled(!!initialStatus.exaMcpEnabled);
+      setSearchMcpEnabled(!!initialStatus.searchMcpEnabled);
     }
   }, [initialStatus]);
 
@@ -179,6 +181,7 @@ export default function ClaudeToolCard({
       const data = await res.json();
       setClaudeStatus(data);
       setExaMcpEnabled(!!data.exaMcpEnabled);
+      setSearchMcpEnabled(!!data.searchMcpEnabled);
     } catch (error) {
       setClaudeStatus({ installed: false, error: error.message });
     } finally {
@@ -223,14 +226,14 @@ export default function ClaudeToolCard({
       const res = await fetch("/api/cli-tools/claude-settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ env, exaMcpEnabled, autoCompactWindow }),
+        body: JSON.stringify({ env, exaMcpEnabled, searchMcpEnabled, autoCompactWindow }),
       });
       const data = await res.json();
       if (res.ok) {
         // Remember the endpoint so it stays selectable next time
         rememberEndpoint(getEffectiveBaseUrl(), { tunnelPublicUrl, tailscaleUrl });
         setMessage({ type: "success", text: "Settings applied successfully!" });
-        setClaudeStatus(prev => ({ ...prev, hasBackup: true, settings: { ...prev?.settings, env }, exaMcpEnabled }));
+        setClaudeStatus(prev => ({ ...prev, hasBackup: true, settings: { ...prev?.settings, env }, exaMcpEnabled, searchMcpEnabled }));
       } else {
         setMessage({ type: "error", text: data.error || "Failed to apply settings" });
       }
@@ -477,13 +480,22 @@ export default function ClaudeToolCard({
                 <div className="flex flex-wrap items-center justify-between gap-1.5 sm:grid sm:grid-cols-[8rem_auto_1fr] sm:items-center sm:gap-2">
                   <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Web Search</span>
                   <span className="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
-                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                    <input type="checkbox" checked={exaMcpEnabled} onChange={(e) => setExaMcpEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-primary cursor-pointer shrink-0" />
-                    <span className="text-xs text-text-muted">Exa MCP</span>
-                    <Tooltip text="Injects Exa MCP into ~/.claude.json so non-Claude models gain web search. Restart Claude Code after Apply.">
-                      <span className="material-symbols-outlined text-text-muted text-[14px] cursor-help">info</span>
-                    </Tooltip>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                      <input type="checkbox" checked={searchMcpEnabled} onChange={(e) => setSearchMcpEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-primary cursor-pointer shrink-0" />
+                      <span className="text-xs text-text-muted">9Router Search MCP</span>
+                      <Tooltip text="Injects 9Router's /v1/mcp search combo into ~/.claude.json using the selected endpoint URL (local, Tailscale, or Cloudflare Tunnel) and API key. Restart Claude Code after Apply.">
+                        <span className="material-symbols-outlined text-text-muted text-[14px] cursor-help">info</span>
+                      </Tooltip>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                      <input type="checkbox" checked={exaMcpEnabled} onChange={(e) => setExaMcpEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-primary cursor-pointer shrink-0" />
+                      <span className="text-xs text-text-muted">Exa MCP</span>
+                      <Tooltip text="Injects Exa MCP into ~/.claude.json so non-Claude models gain web search. Restart Claude Code after Apply.">
+                        <span className="material-symbols-outlined text-text-muted text-[14px] cursor-help">info</span>
+                      </Tooltip>
+                    </label>
+                  </div>
                 </div>
               </div>
 

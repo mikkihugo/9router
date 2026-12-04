@@ -22,6 +22,21 @@ export default {
     validateUrl: "https://ollama.com/api/tags",
     format: "ollama",
   },
+  // Ollama Cloud also serves OpenAI Chat Completions and Responses, so match
+  // the client wire format directly instead of translating through native
+  // /api/chat (whose NDJSON stream needs a separate parser).
+  transports: [
+    {
+      format: "openai",
+      baseUrl: "https://ollama.com/v1/chat/completions",
+      auth: { combined: true, header: "Authorization", scheme: "bearer" },
+    },
+    {
+      format: "openai-responses",
+      baseUrl: "https://ollama.com/v1/responses",
+      auth: { combined: true, header: "Authorization", scheme: "bearer" },
+    },
+  ],
   models: [
     { id: "gpt-oss:120b", name: "GPT OSS 120B" },
     { id: "kimi-k2.5", name: "Kimi K2.5" },

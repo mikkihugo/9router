@@ -107,7 +107,7 @@ export async function runBackgroundTokenRefreshTick(deps = {}) {
       const conn = due[i];
       try {
         await refresh(conn);
-        log.info("BG_TOKEN_REFRESH", "Connection refresh finished", {
+        log.info("BG_TOKEN_REFRESH", "Connection refresh attempt finished", {
           id: conn.id,
           email: conn.email || conn.name || conn.id,
           provider: conn.provider,

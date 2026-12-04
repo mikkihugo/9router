@@ -15,6 +15,9 @@ const SETTINGS_RESPONSE_HEADERS = {
 const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted"];
 
 export async function GET() {
+  import("@/sse/services/backgroundTokenRefresh")
+    .then(({ startBackgroundTokenRefresh }) => startBackgroundTokenRefresh())
+    .catch((err) => console.log("[BackgroundTokenRefresh] scheduler start failed:", err.message));
   try {
     const settings = await getSettings();
     const { password, oidcClientSecret, ...safeSettings } = settings;
