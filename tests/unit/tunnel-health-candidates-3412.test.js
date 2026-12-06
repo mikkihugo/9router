@@ -122,12 +122,29 @@ describe("quick-tunnel recovery and endpoint selection", () => {
     tunnel.running.mockReturnValue(true);
     tunnel.load.mockReturnValue(saved);
   });
-  afterEach(() => { globalThis.fetch = realFetch; });
+  afterEach(() => { globalThis.fetch = realFetch; vi.useRealTimers(); });
 
   it("reuses a healthy direct tunnel during a relay outage", async () => {
     const { enableTunnel } = await import("../../src/lib/tunnel/cloudflare/manager.js");
     serveHealthy(DIRECT);
     await expect(enableTunnel()).resolves.toMatchObject({ tunnelUrl: DIRECT, alreadyRunning: true });
+    expect(tunnel.kill).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing connector when the direct endpoint recovers after a failed round", async () => {
+    const { enableTunnel } = await import("../../src/lib/tunnel/cloudflare/manager.js");
+    const replacement = "https://new-quick-tunnel.trycloudflare.com";
+    tunnel.spawn.mockResolvedValue({ tunnelUrl: replacement });
+    let directAttempts = 0;
+    globalThis.fetch = vi.fn(async (url, options) => {
+      if (options?.method === "POST") return { ok: true };
+      return { ok: url === `${replacement}/api/health` || (url === `${DIRECT}/api/health` && ++directAttempts > 1) };
+    });
+
+    vi.useFakeTimers();
+    const pending = enableTunnel();
+    await vi.advanceTimersByTimeAsync(HEALTH_CHECK.staleConfirmationMs);
+    await expect(pending).resolves.toMatchObject({ tunnelUrl: DIRECT, alreadyRunning: true });
     expect(tunnel.kill).not.toHaveBeenCalled();
   });
 
@@ -141,9 +158,43 @@ describe("quick-tunnel recovery and endpoint selection", () => {
       return fetchHealth(url);
     });
 
-    await expect(enableTunnel()).resolves.toMatchObject({ tunnelUrl: replacement });
+    vi.useFakeTimers();
+    const pending = enableTunnel();
+    await vi.advanceTimersByTimeAsync(HEALTH_CHECK.staleConfirmationMs - 1);
+    expect(tunnel.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toMatchObject({ tunnelUrl: replacement });
     expect(tunnel.kill).toHaveBeenCalledOnce();
     expect(tunnel.save).toHaveBeenCalledWith({ shortId: "abc123", tunnelUrl: replacement });
+  });
+
+  it("recovers immediately when there is no running connector", async () => {
+    const { enableTunnel } = await import("../../src/lib/tunnel/cloudflare/manager.js");
+    const replacement = "https://new-quick-tunnel.trycloudflare.com";
+    tunnel.running.mockReturnValue(false);
+    tunnel.spawn.mockResolvedValue({ tunnelUrl: replacement });
+    serveHealthy(RELAY);
+
+    vi.useFakeTimers();
+    const pending = enableTunnel();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tunnel.spawn).toHaveBeenCalledOnce();
+    await expect(pending).resolves.toMatchObject({ tunnelUrl: replacement });
+  });
+
+  it("does not replace a connector after the enable has been superseded", async () => {
+    const { enableTunnel } = await import("../../src/lib/tunnel/cloudflare/manager.js");
+    serveHealthy();
+    vi.useFakeTimers();
+    const pending = enableTunnel();
+    const cancelled = expect(pending).rejects.toThrow("tunnel cancelled");
+    await vi.advanceTimersByTimeAsync(0);
+
+    serveHealthy(RELAY);
+    await expect(enableTunnel()).resolves.toMatchObject({ alreadyRunning: true });
+    await vi.advanceTimersByTimeAsync(HEALTH_CHECK.staleConfirmationMs);
+    await cancelled;
+    expect(tunnel.kill).not.toHaveBeenCalled();
   });
 
   it("returns the direct URL for copying when only it passes browser health", async () => {
