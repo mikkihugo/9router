@@ -28,6 +28,10 @@ export default {
     tokenUrl: "https://auth.x.ai/oauth2/token",
     refreshUrl: "https://auth.x.ai/oauth2/token",
   },
+  transports: [
+    { format: "openai", baseUrl: "https://api.x.ai/v1/chat/completions" },
+    { format: "openai-responses", baseUrl: "https://api.x.ai/v1/responses", thinkingFormat: "openai-responses" },
+  ],
   models: [
     { id: "grok-4.7", name: "Grok 4.7" },
     { id: "grok-4.6", name: "Grok 4.6" },
@@ -36,6 +40,12 @@ export default {
     { id: "grok-4-fast-reasoning", name: "Grok 4 Fast Reasoning" },
     { id: "grok-code-fast-1", name: "Grok Code Fast" },
     { id: "grok-3", name: "Grok 3" },
+    {
+      id: "grok-4.20-multi-agent-0309",
+      name: "Grok 4.20 Multi-Agent",
+      targetFormat: "openai-responses",
+      supportedFormats: ["openai-responses"],
+    },
     { id: "grok-2-image-1212", name: "Grok 2 Image", params: ["n","response_format"], kind: "image" },
     { id: "grok-imagine-video", name: "Grok Imagine Video", params: ["duration","aspect_ratio","resolution"], kind: "video" },
     { id: "grok-voice-transcribe-2.0", name: "Grok Voice Transcribe 2.0", kind: "stt", params: ["language", "response_format", "timestamp_granularities", "format", "multichannel", "channels", "diarize", "keyterm", "filler_words", "vad_threshold", "redact", "show_redacted_text"] },
