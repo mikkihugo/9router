@@ -146,6 +146,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const providerRequiresStreaming = PROVIDERS[provider]?.forceStream === true;
   let stream = providerRequiresStreaming ? true : (body.stream !== false);
 
+  // xAI Responses returns JSON when stream is omitted.
+  if (provider === "xai" && sourceFormat === FORMATS.OPENAI_RESPONSES && body.stream === undefined) {
+    stream = false;
+  }
+
   // Image generation models require non-streaming (Google v1internal:generateContent)
   const modelType = getModelType(alias, model);
   const isImageGenModel = modelType === "imageGen" || /image|imagen|image-generation/i.test(model);

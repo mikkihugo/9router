@@ -1,3 +1,6 @@
+const CHAT_COMPLETIONS_URL = "https://api.x.ai/v1/chat/completions";
+const RESPONSES_URL = "https://api.x.ai/v1/responses";
+
 export default {
   id: "xai",
   priority: 280,
@@ -19,13 +22,17 @@ export default {
   ],
   hasOAuth: true,
   transport: {
-    baseUrl: "https://api.x.ai/v1/chat/completions",
+    baseUrl: CHAT_COMPLETIONS_URL,
     validateUrl: "https://api.x.ai/v1/models",
-    responsesUrl: "https://api.x.ai/v1/responses",
+    responsesUrl: RESPONSES_URL,
     clientId: "b1a00492-073a-47ea-816f-4c329264a828",
     tokenUrl: "https://auth.x.ai/oauth2/token",
     refreshUrl: "https://auth.x.ai/oauth2/token",
   },
+  transports: [
+    { format: "openai", baseUrl: CHAT_COMPLETIONS_URL },
+    { format: "openai-responses", baseUrl: RESPONSES_URL, thinkingFormat: "openai-responses" },
+  ],
   models: [
     { id: "grok-4.7", name: "Grok 4.7" },
     { id: "grok-4.6", name: "Grok 4.6" },
@@ -34,6 +41,12 @@ export default {
     { id: "grok-4-fast-reasoning", name: "Grok 4 Fast Reasoning" },
     { id: "grok-code-fast-1", name: "Grok Code Fast" },
     { id: "grok-3", name: "Grok 3" },
+    {
+      id: "grok-4.20-multi-agent-0309",
+      name: "Grok 4.20 Multi-Agent",
+      targetFormat: "openai-responses",
+      supportedFormats: ["openai-responses"],
+    },
     { id: "grok-2-image-1212", name: "Grok 2 Image", params: ["n","response_format"], kind: "image" },
     { id: "grok-imagine-video", name: "Grok Imagine Video", params: ["duration","aspect_ratio","resolution"], kind: "video" },
   ],
@@ -44,7 +57,7 @@ export default {
   videoConfig: { baseUrl: "https://api.x.ai/v1/videos" },
   searchViaChat: {
     defaultModel: "grok-4.20-reasoning",
-    endpoint: "https://api.x.ai/v1/responses",
+    endpoint: RESPONSES_URL,
     pricingUrl: "https://x.ai/api#pricing",
   },
 };
