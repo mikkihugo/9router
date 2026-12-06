@@ -1,4 +1,4 @@
-import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
+import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind, getModelUpstreamId } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
   AI_PROVIDERS,
@@ -15,6 +15,8 @@ import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels, resolveClineModels } from "open-sse/services/clinepassModels.js";
+import { resolveCodexModels } from "open-sse/services/codexModels.js";
+import { getSubscriptionModelMetadata } from "@/lib/modelCatalog/subscriptionMetadata.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
@@ -511,6 +513,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       );
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
+      const subscriptionMetadataById = new Map();
 
       let rawModelIds = hasExplicitEnabledModels
         ? Array.from(
@@ -530,21 +533,37 @@ export async function buildModelsList(kindFilter, options = {}) {
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      if (liveResolver && !hasExplicitEnabledModels) {
+      const needsGrokMetadata = providerId === "grok-cli" && kindFilter.includes(LLM_KIND);
+      if (providerId === "codex" && kindFilter.includes(LLM_KIND)) {
+        const { models: codexModels = [] } = await resolveCodexModels(conn, {
+          onCredentialsRefreshed: (credentials) => updateProviderCredentials(conn.id, credentials),
+        });
+        for (const model of codexModels) {
+          subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
+        }
+      }
+      if (liveResolver && (!hasExplicitEnabledModels || needsGrokMetadata)) {
         try {
           const live = await liveResolver(conn);
           if (live?.models?.length) {
-            rawModelIds = live.models.map((m) => m.id);
-            liveModelKindById = new Map(
-              live.models
-                .filter((m) => m?.id)
-                .map((m) => [m.id, modelKind(m)])
-            );
-            liveCapabilitiesById = new Map(
-              live.models
-                .filter((m) => m?.id && m.capabilities)
-                .map((m) => [m.id, m.capabilities])
-            );
+            if (needsGrokMetadata) {
+              for (const model of live.models) {
+                subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
+              }
+            }
+            if (!hasExplicitEnabledModels) {
+              rawModelIds = live.models.map((m) => m.id);
+              liveModelKindById = new Map(
+                live.models
+                  .filter((m) => m?.id)
+                  .map((m) => [m.id, modelKind(m)])
+              );
+              liveCapabilitiesById = new Map(
+                live.models
+                  .filter((m) => m?.id && m.capabilities)
+                  .map((m) => [m.id, m.capabilities])
+              );
+            }
           }
         } catch (err) {
           console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
@@ -630,7 +649,19 @@ export async function buildModelsList(kindFilter, options = {}) {
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const caps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
+        const codexExtended = providerId === "codex" && modelId.endsWith("[1m]");
+        const upstreamId = codexExtended ? getModelUpstreamId(staticAlias, modelId) : modelId;
+        const native = kind === LLM_KIND ? subscriptionMetadataById.get(upstreamId) : null;
+        // The Codex extended alias is deliberately advertised with the selectable
+        // ceiling, while the base model uses the endpoint's default.
+        const nativeCaps = codexExtended
+          ? native?.maxContextWindow && { ...native.capabilities, contextWindow: native.maxContextWindow }
+          : native?.capabilities;
+        const caps = nativeCaps
+          ? { ...getCapabilitiesForModel(providerId, modelId), ...liveCaps, ...nativeCaps }
+          : liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
+        if (native?.contextWindows) model.context_windows = native.contextWindows;
+        if (native?.maxContextWindow) model.max_context_length = native.maxContextWindow;
         if (caps) model.capabilities = caps;
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
