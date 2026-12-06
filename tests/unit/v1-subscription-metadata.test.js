@@ -27,6 +27,10 @@ vi.mock("@/lib/network/connectionProxy", () => ({
 
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 const find = (models, provider, id) => models.find((model) => model.id === `${provider}/${id}`);
+const isSubscriptionRequest = (url) => {
+  const { hostname, pathname } = new URL(url);
+  return pathname === "/backend-api/codex/models" || hostname === "cli-chat-proxy.grok.com";
+};
 
 function configureAccounts() {
   getProviderConnections.mockResolvedValue([
@@ -113,7 +117,7 @@ describe("subscription model metadata in /v1/models", () => {
     expect(find(models, "cx", "gpt-reserve")).toMatchObject({
       context_length: 272000,
     });
-    expect(fetchCatalog).toHaveBeenCalledTimes(2);
+    expect(fetchCatalog.mock.calls.filter(([url]) => isSubscriptionRequest(url))).toHaveLength(2);
     expect(find(models, "gcli", "grok-4.7-build-fast")).toHaveProperty("context_length", 500000);
     expect(find(models, "gcli", "grok-4.7-build-fast")).not.toHaveProperty("context_windows");
   });
@@ -122,10 +126,13 @@ describe("subscription model metadata in /v1/models", () => {
     configureAccounts();
     vi.useFakeTimers();
     try {
-      fetchCatalog.mockImplementation(() => new Promise(() => {}));
+      fetchCatalog.mockImplementation((url) => isSubscriptionRequest(url)
+        ? new Promise(() => {})
+        : Promise.resolve(new Response(null, { status: 404 })));
       const listing = buildModelsList(["llm"]);
       await vi.advanceTimersByTimeAsync(0);
-      expect(fetchCatalog).toHaveBeenCalledTimes(2);
+      const discovery = fetchCatalog.mock.calls.filter(([url]) => isSubscriptionRequest(url));
+      expect(discovery).toHaveLength(2);
       const finished = vi.fn();
       void listing.then(finished);
       await vi.advanceTimersByTimeAsync(2999);
@@ -134,7 +141,7 @@ describe("subscription model metadata in /v1/models", () => {
       const models = await listing;
       expect(find(models, "cx", "gpt-reserve").context_length).toBe(272000);
       expect(find(models, "gcli", "grok-4.7-build-fast").context_length).toBe(500000);
-      expect(fetchCatalog.mock.calls.every(([, options]) => options.signal.aborted)).toBe(true);
+      expect(discovery.every(([, options]) => options.signal.aborted)).toBe(true);
     } finally {
       vi.useRealTimers();
     }
