@@ -174,4 +174,26 @@ describe("subscription model metadata in /v1/models", () => {
       vi.useRealTimers();
     }
   });
+
+  it("preserves observed metadata and disables in the static catalog", async () => {
+    configureAccounts();
+    getProviderConnections.mockRejectedValueOnce(new Error("connections unavailable"));
+    fetchCatalog.mockImplementation(async () => new Response(null, { status: 404 }));
+
+    const models = await buildModelsList(["llm"]);
+    expect(find(models, "cx", "gpt-reserve")).toMatchObject({
+      context_length: 272000,
+      max_context_length: 872000,
+      capabilities: { contextWindow: 272000 },
+    });
+    expect(find(models, "gcli", "grok-4.7")).toMatchObject({
+      context_length: 256000,
+      context_windows: [256000, 500000],
+      capabilities: { contextWindow: 256000 },
+    });
+    for (const flavor of ["sol", "terra", "luna"]) {
+      expect(find(models, "cx", `gpt-5.6-${flavor}-review`)).toBeUndefined();
+    }
+    expect(fetchCatalog.mock.calls.filter(([url]) => isSubscriptionRequest(url))).toHaveLength(0);
+  });
 });

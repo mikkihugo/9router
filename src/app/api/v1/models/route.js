@@ -16,7 +16,11 @@ import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoder
 import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels, resolveClineModels } from "open-sse/services/clinepassModels.js";
 import { resolveCodexModels } from "open-sse/services/codexModels.js";
-import { getSubscriptionModelMetadata, withSubscriptionFallback } from "@/lib/modelCatalog/subscriptionMetadata.js";
+import {
+  getSubscriptionModelMetadata,
+  subscriptionWindowFields,
+  withSubscriptionFallback,
+} from "@/lib/modelCatalog/subscriptionMetadata.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
@@ -491,11 +495,13 @@ export async function buildModelsList(kindFilter, options = {}) {
       for (const model of providerModels) {
         if (!kindFilter.includes(modelKind(model))) continue;
         if (isDisabled(alias, model.id) || isDisabled(providerId, model.id)) continue;
+        const native = withSubscriptionFallback(providerId, model.id);
         models.push({
           id: `${alias}/${model.id}`,
           object: "model",
           owned_by: alias,
-          capabilities: getCapabilitiesForModel(alias, model.id),
+          capabilities: { ...getCapabilitiesForModel(alias, model.id), ...native?.capabilities },
+          ...subscriptionWindowFields(native),
         });
       }
     }
@@ -676,8 +682,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         const caps = nativeCaps
           ? { ...getCapabilitiesForModel(providerId, modelId), ...liveCaps, ...nativeCaps }
           : liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
-        if (native?.contextWindows) model.context_windows = native.contextWindows;
-        if (native?.maxContextWindow) model.max_context_length = native.maxContextWindow;
+        Object.assign(model, subscriptionWindowFields(native));
         if (caps) model.capabilities = caps;
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,

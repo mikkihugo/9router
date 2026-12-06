@@ -19,6 +19,14 @@ export function withSubscriptionFallback(providerId, modelId, metadata) {
   };
 }
 
+export function subscriptionWindowFields(metadata) {
+  const fields = {};
+  if (metadata?.capabilities?.contextWindow) fields.context_length = metadata.capabilities.contextWindow;
+  if (metadata?.contextWindows) fields.context_windows = metadata.contextWindows;
+  if (metadata?.maxContextWindow) fields.max_context_length = metadata.maxContextWindow;
+  return fields;
+}
+
 // Use the default the subscription endpoint actually returns. Extended
 // windows are choices and do not replace the default.
 export function getSubscriptionModelMetadata(model) {
