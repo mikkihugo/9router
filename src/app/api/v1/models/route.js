@@ -152,22 +152,14 @@ const LIVE_MODEL_RESOLVERS = {
     });
     return result?.models?.length ? { models: result.models } : null;
   },
-  "grok-cli": async (conn, { signal } = {}) => {
-    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
-    if (signal?.aborted) return null;
+  "grok-cli": async (conn, { signal, proxyOptions } = {}) => {
     const result = await resolveGrokCliModels({
       ...conn,
       connectionId: conn.id,
     }, {
       log: console,
       signal,
-      proxyOptions: {
-        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
-        connectionProxyUrl: proxy.connectionProxyUrl || "",
-        connectionNoProxy: proxy.connectionNoProxy || "",
-        vercelRelayUrl: proxy.vercelRelayUrl || "",
-        strictProxy: proxy.strictProxy === true,
-      },
+      proxyOptions,
       onCredentialsRefreshed: async (refreshed) => {
         await updateProviderCredentials(conn.id, {
           ...refreshed,
@@ -224,7 +216,12 @@ async function loadSubscriptionModels(provider, conn) {
   const access = { ...conn, refreshToken: undefined };
   const resolver = provider === "codex" ? resolveCodexModels : LIVE_MODEL_RESOLVERS[provider];
   try {
-    return await Promise.race([resolver(access, { signal: controller.signal }), deadline]);
+    const discovery = async () => {
+      const proxyOptions = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+      if (controller.signal.aborted || proxyOptions.source === "error") return null;
+      return resolver(access, { signal: controller.signal, proxyOptions });
+    };
+    return await Promise.race([discovery(), deadline]);
   } catch {
     return null;
   } finally {

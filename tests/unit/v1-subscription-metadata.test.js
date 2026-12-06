@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { getProviderConnections, fetchCatalog } = vi.hoisted(() => ({
+const { getProviderConnections, fetchCatalog, resolveConnectionProxyConfig } = vi.hoisted(() => ({
   getProviderConnections: vi.fn(),
   fetchCatalog: vi.fn(),
+  resolveConnectionProxyConfig: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({
@@ -14,15 +15,12 @@ vi.mock("@/lib/localDb", () => ({
   updateProviderConnection: vi.fn(),
 }));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
-vi.mock("open-sse/services/grokCliModels.js", async (importOriginal) => {
-  const { resolveGrokCliModels } = await importOriginal();
-  return {
-    resolveGrokCliModels: (connection, options) =>
-      resolveGrokCliModels(connection, { ...options, fetchFn: fetchCatalog }),
-  };
-});
+vi.mock("open-sse/utils/proxyFetch.js", async (importOriginal) => ({
+  ...await importOriginal(),
+  proxyAwareFetch: fetchCatalog,
+}));
 vi.mock("@/lib/network/connectionProxy", () => ({
-  resolveConnectionProxyConfig: async () => ({}),
+  resolveConnectionProxyConfig,
 }));
 
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
@@ -33,6 +31,7 @@ const isSubscriptionRequest = (url) => {
 };
 
 function configureAccounts() {
+  resolveConnectionProxyConfig.mockResolvedValue({});
   getProviderConnections.mockResolvedValue([
     {
       id: "codex-fixture",
@@ -120,6 +119,21 @@ describe("subscription model metadata in /v1/models", () => {
     expect(fetchCatalog.mock.calls.filter(([url]) => isSubscriptionRequest(url))).toHaveLength(2);
     expect(find(models, "gcli", "grok-4.7-build-fast")).toHaveProperty("context_length", 500000);
     expect(find(models, "gcli", "grok-4.7-build-fast")).not.toHaveProperty("context_windows");
+  });
+
+  it("uses the connection's proxy policy and skips discovery when proxy lookup fails", async () => {
+    configureAccounts();
+    const codexProxy = { source: "pool", proxyPoolId: "codex-pool", strictProxy: true };
+    resolveConnectionProxyConfig.mockImplementation(async (data) =>
+      data.workspaceId ? codexProxy : { source: "error" });
+    fetchCatalog.mockImplementation(async () => new Response(null, { status: 503 }));
+
+    const models = await buildModelsList(["llm"]);
+    const discovery = fetchCatalog.mock.calls.filter(([url]) => isSubscriptionRequest(url));
+    expect(discovery).toHaveLength(1);
+    expect(discovery[0][2]).toBe(codexProxy);
+    expect(find(models, "cx", "gpt-reserve").context_length).toBe(272000);
+    expect(find(models, "gcli", "grok-4.7-build-fast").context_length).toBe(500000);
   });
 
   it("falls back within one shared wait when both catalogs stall", async () => {
