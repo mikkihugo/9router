@@ -2,7 +2,7 @@ import { loadState, saveState, generateShortId } from "../shared/state.js";
 import { spawnQuickTunnel, killCloudflared, isCloudflaredRunning, setUnexpectedExitHandler } from "./cloudflared.js";
 import { clearPid } from "./pid.js";
 import { waitForHealth, probeUrlAlive } from "./healthCheck.js";
-import { WORKER_URL } from "./config.js";
+import { HEALTH_CHECK, WORKER_URL } from "./config.js";
 import { getSettings, updateSettings } from "@/lib/localDb";
 
 const svc = {
@@ -35,7 +35,7 @@ async function registerTunnelUrl(shortId, tunnelUrl) {
 }
 
 function throwIfCancelled(token) {
-  if (token.cancelled) throw new Error("tunnel cancelled");
+  if (token.cancelled || svc.cancelToken !== token) throw new Error("tunnel cancelled");
 }
 
 export async function enableTunnel(localPort = 20128) {
@@ -51,11 +51,22 @@ export async function enableTunnel(localPort = 20128) {
       if (existing?.tunnelUrl && existing?.shortId) {
         const publicUrl = `https://r${existing.shortId}.abc-tunnel.us`;
         // A working direct URL is enough to reuse a tunnel during a relay outage.
-        const [directOk, publicOk] = await Promise.all([
-          probeUrlAlive(existing.tunnelUrl),
-          probeUrlAlive(publicUrl),
+        const probeExisting = () => Promise.all([
+          probeUrlAlive(existing.tunnelUrl), probeUrlAlive(publicUrl),
         ]);
+        let [directOk, publicOk] = await probeExisting();
         throwIfCancelled(token);
+        if (!directOk && !publicOk && isCloudflaredRunning()) {
+          // A timeout at both URLs can clear on its own. Killing the connector
+          // here would invalidate its Quick Tunnel URL while the relay catches up.
+          console.log("[Tunnel] both URLs failed health checks, confirming before replacing connector");
+          await new Promise((resolve) => setTimeout(resolve, HEALTH_CHECK.staleConfirmationMs));
+          throwIfCancelled(token);
+          if (isCloudflaredRunning()) {
+            [directOk, publicOk] = await probeExisting();
+            throwIfCancelled(token);
+          }
+        }
         if (directOk || publicOk) {
           console.log(`[Tunnel] already running, reuse: ${existing.tunnelUrl}`);
           return { success: true, tunnelUrl: existing.tunnelUrl, shortId: existing.shortId, publicUrl, alreadyRunning: true };
@@ -122,7 +133,7 @@ export async function enableTunnel(localPort = 20128) {
     }
     throw e;
   } finally {
-    svc.spawnInProgress = false;
+    if (svc.cancelToken === token) svc.spawnInProgress = false;
   }
 }
 
