@@ -152,13 +152,15 @@ const LIVE_MODEL_RESOLVERS = {
     });
     return result?.models?.length ? { models: result.models } : null;
   },
-  "grok-cli": async (conn) => {
+  "grok-cli": async (conn, { signal } = {}) => {
     const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    if (signal?.aborted) return null;
     const result = await resolveGrokCliModels({
       ...conn,
       connectionId: conn.id,
     }, {
       log: console,
+      signal,
       proxyOptions: {
         connectionProxyEnabled: proxy.connectionProxyEnabled === true,
         connectionProxyUrl: proxy.connectionProxyUrl || "",
@@ -206,6 +208,29 @@ const LIVE_MODEL_RESOLVERS = {
     return { models: result.models.map(({ id, name }) => ({ id, name })) };
   },
 };
+
+// Bound the entire read, including proxy lookup and parsing. Both subscription
+// reads start together, and listing never rotates a snapshot's credentials.
+async function loadSubscriptionModels(provider, conn) {
+  if (!conn) return null;
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, 3000);
+  });
+  const access = { ...conn, refreshToken: undefined };
+  const resolver = provider === "codex" ? resolveCodexModels : LIVE_MODEL_RESOLVERS[provider];
+  try {
+    return await Promise.race([resolver(access, { signal: controller.signal }), deadline]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const parseOpenAIStyleModels = (data) => {
   if (Array.isArray(data)) return data;
@@ -426,6 +451,9 @@ export async function buildModelsList(kindFilter, options = {}) {
   }
 
   const models = [];
+  const subscriptionModels = kindFilter.includes(LLM_KIND) && !skipDynamicFetch
+    ? new Map(["codex", "grok-cli"].map((id) => [id, loadSubscriptionModels(id, activeConnectionByProvider.get(id))]))
+    : new Map();
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
   );
@@ -533,37 +561,25 @@ export async function buildModelsList(kindFilter, options = {}) {
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      const needsGrokMetadata = providerId === "grok-cli" && kindFilter.includes(LLM_KIND);
-      if (providerId === "codex" && kindFilter.includes(LLM_KIND)) {
-        const { models: codexModels = [] } = await resolveCodexModels(conn, {
-          onCredentialsRefreshed: (credentials) => updateProviderCredentials(conn.id, credentials),
-        });
-        for (const model of codexModels) {
-          subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
-        }
+      const nativeModels = await subscriptionModels.get(providerId);
+      for (const model of nativeModels?.models || []) {
+        subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
       }
-      if (liveResolver && (!hasExplicitEnabledModels || needsGrokMetadata)) {
+      if (liveResolver && !hasExplicitEnabledModels) {
         try {
-          const live = await liveResolver(conn);
+          const live = providerId === "grok-cli" ? nativeModels : await liveResolver(conn);
           if (live?.models?.length) {
-            if (needsGrokMetadata) {
-              for (const model of live.models) {
-                subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
-              }
-            }
-            if (!hasExplicitEnabledModels) {
-              rawModelIds = live.models.map((m) => m.id);
-              liveModelKindById = new Map(
-                live.models
-                  .filter((m) => m?.id)
-                  .map((m) => [m.id, modelKind(m)])
-              );
-              liveCapabilitiesById = new Map(
-                live.models
-                  .filter((m) => m?.id && m.capabilities)
-                  .map((m) => [m.id, m.capabilities])
-              );
-            }
+            rawModelIds = live.models.map((m) => m.id);
+            liveModelKindById = new Map(
+              live.models
+                .filter((m) => m?.id)
+                .map((m) => [m.id, modelKind(m)])
+            );
+            liveCapabilitiesById = new Map(
+              live.models
+                .filter((m) => m?.id && m.capabilities)
+                .map((m) => [m.id, m.capabilities])
+            );
           }
         } catch (err) {
           console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
@@ -654,9 +670,12 @@ export async function buildModelsList(kindFilter, options = {}) {
         const native = kind === LLM_KIND ? subscriptionMetadataById.get(upstreamId) : null;
         // The Codex extended alias is deliberately advertised with the selectable
         // ceiling, while the base model uses the endpoint's default.
-        const nativeCaps = codexExtended
+        let nativeCaps = codexExtended
           ? native?.maxContextWindow && { ...native.capabilities, contextWindow: native.maxContextWindow }
           : native?.capabilities;
+        if (providerId === "codex" && upstreamId === "gpt-reserve") {
+          nativeCaps = { contextWindow: 272000, ...nativeCaps };
+        }
         const caps = nativeCaps
           ? { ...getCapabilitiesForModel(providerId, modelId), ...liveCaps, ...nativeCaps }
           : liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);

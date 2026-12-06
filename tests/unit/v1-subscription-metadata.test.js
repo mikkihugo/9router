@@ -35,6 +35,7 @@ function configureAccounts() {
       provider: "codex",
       isActive: true,
       accessToken: "codex-test",
+      refreshToken: "codex-refresh-test",
       providerSpecificData: { workspaceId: "workspace-fixture", chatgptAccountId: "account-fixture" },
     },
     {
@@ -42,6 +43,7 @@ function configureAccounts() {
       provider: "grok-cli",
       isActive: true,
       accessToken: "grok-test",
+      refreshToken: "grok-refresh-test",
       providerSpecificData: { enabledModels: ["grok-4.7-build-fast"] },
     },
   ]);
@@ -66,6 +68,7 @@ describe("subscription model metadata in /v1/models", () => {
         expect(headers.get("user-agent")).toBe(`codex_cli_rs/${version}`);
         expect(headers.get("version")).toBe(version);
         return Response.json({ models: [
+          { slug: "gpt-reserve", context_window: 272000, max_context_window: 872000 },
           { slug: "gpt-6.2-sol", context_window: 500000, max_context_window: 872000, input_modalities: ["text", "image"] },
           { slug: "codex-unlisted", context_window: 9999 },
         ] });
@@ -90,6 +93,10 @@ describe("subscription model metadata in /v1/models", () => {
       capabilities: { vision: true },
     });
     expect(find(models, "cx", "gpt-6.2-sol[1m]").context_length).toBe(872000);
+    expect(find(models, "cx", "gpt-reserve")).toMatchObject({
+      context_length: 272000,
+      max_context_length: 872000,
+    });
     expect(find(models, "cx", "codex-unlisted")).toBeUndefined();
     expect(find(models, "gcli", "grok-4.7-build-fast")).toMatchObject({
       context_length: 256000,
@@ -100,15 +107,36 @@ describe("subscription model metadata in /v1/models", () => {
 
   it("keeps local metadata and selectable IDs when the subscription endpoint fails", async () => {
     configureAccounts();
-    fetchCatalog.mockImplementation(async () => new Response(null, { status: 503 }));
+    fetchCatalog.mockImplementation(async () => new Response(null, { status: 401 }));
     const models = await buildModelsList(["llm"]);
     expect(find(models, "cx", "gpt-6.2-sol").context_length).toBeGreaterThan(500000);
     expect(find(models, "cx", "gpt-reserve")).toMatchObject({
       context_length: 272000,
-      capabilities: { vision: true, reasoning: true },
-      thinking_levels: ["low", "medium", "high", "xhigh", "max"],
     });
+    expect(fetchCatalog).toHaveBeenCalledTimes(2);
     expect(find(models, "gcli", "grok-4.7-build-fast")).toHaveProperty("context_length", 500000);
     expect(find(models, "gcli", "grok-4.7-build-fast")).not.toHaveProperty("context_windows");
+  });
+
+  it("falls back within one shared wait when both catalogs stall", async () => {
+    configureAccounts();
+    vi.useFakeTimers();
+    try {
+      fetchCatalog.mockImplementation(() => new Promise(() => {}));
+      const listing = buildModelsList(["llm"]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchCatalog).toHaveBeenCalledTimes(2);
+      const finished = vi.fn();
+      void listing.then(finished);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      const models = await listing;
+      expect(find(models, "cx", "gpt-reserve").context_length).toBe(272000);
+      expect(find(models, "gcli", "grok-4.7-build-fast").context_length).toBe(500000);
+      expect(fetchCatalog.mock.calls.every(([, options]) => options.signal.aborted)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

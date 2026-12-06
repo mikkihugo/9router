@@ -1,39 +1,30 @@
 import codexProvider from "../providers/registry/codex.js";
-import { refreshProviderCredentials } from "./oauthCredentialManager.js";
 
 const { cliVersion, headers } = codexProvider.transport;
 const MODELS_URL = `https://chatgpt.com/backend-api/codex/models?client_version=${cliVersion}`;
 
 export async function resolveCodexModels(connection, {
   fetchFn = fetch,
-  onCredentialsRefreshed,
-  log = console,
+  signal,
 } = {}) {
-  const { accessToken, refreshToken } = connection;
+  const { accessToken } = connection;
   if (!accessToken) return { error: "No valid token found", status: 401 };
 
   const { workspaceId, chatgptAccountId, accountId } = connection.providerSpecificData || {};
   const workspace = workspaceId || chatgptAccountId || accountId;
-  const request = (token) => fetchFn(MODELS_URL, {
+  const request = () => fetchFn(MODELS_URL, {
     headers: {
       ...headers,
       Accept: "application/json",
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${accessToken}`,
       ...(typeof workspace === "string" && workspace ? { "ChatGPT-Account-ID": workspace } : {}),
     },
     cache: "no-store",
-    signal: AbortSignal.timeout(5000),
+    signal: signal || AbortSignal.timeout(5000),
   });
 
   try {
-    let response = await request(accessToken);
-    if ((response.status === 401 || response.status === 403) && refreshToken) {
-      const refreshed = await refreshProviderCredentials("codex", connection, log);
-      if (refreshed?.accessToken) {
-        await onCredentialsRefreshed?.(refreshed);
-        response = await request(refreshed.accessToken);
-      }
-    }
+    const response = await request();
     if (!response.ok) {
       return { models: [], warning: `Codex model discovery failed (HTTP ${response.status})` };
     }
