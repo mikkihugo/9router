@@ -16,7 +16,7 @@ import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoder
 import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels, resolveClineModels } from "open-sse/services/clinepassModels.js";
 import { resolveCodexModels } from "open-sse/services/codexModels.js";
-import { getSubscriptionModelMetadata } from "@/lib/modelCatalog/subscriptionMetadata.js";
+import { getSubscriptionModelMetadata, withSubscriptionFallback } from "@/lib/modelCatalog/subscriptionMetadata.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
@@ -664,15 +664,14 @@ export async function buildModelsList(kindFilter, options = {}) {
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
         const codexExtended = providerId === "codex" && modelId.endsWith("[1m]");
         const upstreamId = codexExtended ? getModelUpstreamId(staticAlias, modelId) : modelId;
-        const native = kind === LLM_KIND ? subscriptionMetadataById.get(upstreamId) : null;
+        const native = kind === LLM_KIND
+          ? withSubscriptionFallback(providerId, upstreamId, subscriptionMetadataById.get(upstreamId))
+          : null;
         // The Codex extended alias is deliberately advertised with the selectable
         // ceiling, while the base model uses the endpoint's default.
-        let nativeCaps = codexExtended
+        const nativeCaps = codexExtended
           ? native?.maxContextWindow && { ...native.capabilities, contextWindow: native.maxContextWindow }
           : native?.capabilities;
-        if (providerId === "codex" && upstreamId === "gpt-reserve") {
-          nativeCaps = { contextWindow: 272000, ...nativeCaps };
-        }
         const caps = nativeCaps
           ? { ...getCapabilitiesForModel(providerId, modelId), ...liveCaps, ...nativeCaps }
           : liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);

@@ -14,7 +14,11 @@ vi.mock("@/lib/localDb", () => ({
   getProviderConnectionById: vi.fn(),
   updateProviderConnection: vi.fn(),
 }));
-vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
+vi.mock("@/lib/disabledModelsDb", () => ({
+  getDisabledModels: async () => ({
+    cx: ["gpt-5.6-sol-review", "gpt-5.6-terra-review", "gpt-5.6-luna-review"],
+  }),
+}));
 vi.mock("open-sse/utils/proxyFetch.js", async (importOriginal) => ({
   ...await importOriginal(),
   proxyAwareFetch: fetchCatalog,
@@ -47,7 +51,7 @@ function configureAccounts() {
       isActive: true,
       accessToken: "grok-test",
       refreshToken: "grok-refresh-test",
-      providerSpecificData: { enabledModels: ["grok-4.7-build-fast"] },
+      providerSpecificData: { enabledModels: ["grok-4.7"] },
     },
   ]);
   vi.stubGlobal("fetch", fetchCatalog);
@@ -82,7 +86,7 @@ describe("subscription model metadata in /v1/models", () => {
         expect(headers.get("x-grok-client-identifier")).toBe("grok-shell");
         expect(headers.get("x-xai-token-auth")).toBe("xai-grok-cli");
         return Response.json({ data: [
-          { id: "grok-4.7-build-fast", context_window: 256000, context_windows: [256000, 500000] },
+          { id: "grok-4.7", context_window: 256000, context_windows: [256000, 500000] },
           { id: "grok-4.6", context_window: 256000 },
         ] });
       }
@@ -101,7 +105,11 @@ describe("subscription model metadata in /v1/models", () => {
       max_context_length: 872000,
     });
     expect(find(models, "cx", "codex-unlisted")).toBeUndefined();
-    expect(find(models, "gcli", "grok-4.7-build-fast")).toMatchObject({
+    for (const flavor of ["sol", "terra", "luna"]) {
+      expect(find(models, "cx", `gpt-5.6-${flavor}`)).toBeDefined();
+      expect(find(models, "cx", `gpt-5.6-${flavor}-review`)).toBeUndefined();
+    }
+    expect(find(models, "gcli", "grok-4.7")).toMatchObject({
       context_length: 256000,
       context_windows: [256000, 500000],
     });
@@ -115,10 +123,13 @@ describe("subscription model metadata in /v1/models", () => {
     expect(find(models, "cx", "gpt-6.2-sol").context_length).toBeGreaterThan(500000);
     expect(find(models, "cx", "gpt-reserve")).toMatchObject({
       context_length: 272000,
+      max_context_length: 872000,
     });
     expect(fetchCatalog.mock.calls.filter(([url]) => isSubscriptionRequest(url))).toHaveLength(2);
-    expect(find(models, "gcli", "grok-4.7-build-fast")).toHaveProperty("context_length", 500000);
-    expect(find(models, "gcli", "grok-4.7-build-fast")).not.toHaveProperty("context_windows");
+    expect(find(models, "gcli", "grok-4.7")).toMatchObject({
+      context_length: 256000,
+      context_windows: [256000, 500000],
+    });
   });
 
   it("uses the connection's proxy policy and skips discovery when proxy lookup fails", async () => {
@@ -133,7 +144,7 @@ describe("subscription model metadata in /v1/models", () => {
     expect(discovery).toHaveLength(1);
     expect(discovery[0][2]).toBe(codexProxy);
     expect(find(models, "cx", "gpt-reserve").context_length).toBe(272000);
-    expect(find(models, "gcli", "grok-4.7-build-fast").context_length).toBe(500000);
+    expect(find(models, "gcli", "grok-4.7").context_length).toBe(256000);
   });
 
   it("falls back within one shared wait when both catalogs stall", async () => {
@@ -154,7 +165,7 @@ describe("subscription model metadata in /v1/models", () => {
       await vi.advanceTimersByTimeAsync(1);
       const models = await listing;
       expect(find(models, "cx", "gpt-reserve").context_length).toBe(272000);
-      expect(find(models, "gcli", "grok-4.7-build-fast").context_length).toBe(500000);
+      expect(find(models, "gcli", "grok-4.7").context_length).toBe(256000);
       expect(discovery.every(([, options]) => options.signal.aborted)).toBe(true);
     } finally {
       vi.useRealTimers();
