@@ -218,7 +218,8 @@ async function loadSubscriptionModels(provider, conn) {
   try {
     const discovery = async () => {
       const proxyOptions = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
-      if (controller.signal.aborted || proxyOptions.source === "error") return null;
+      const missingPool = proxyOptions.source === "none" && proxyOptions.proxyPoolId;
+      if (controller.signal.aborted || proxyOptions.source === "error" || missingPool) return null;
       return resolver(access, { signal: controller.signal, proxyOptions });
     };
     return await Promise.race([discovery(), deadline]);

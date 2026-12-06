@@ -132,11 +132,14 @@ describe("subscription model metadata in /v1/models", () => {
     });
   });
 
-  it("uses the connection's proxy policy and skips discovery when proxy lookup fails", async () => {
+  it.each([
+    { source: "error" },
+    { source: "none", proxyPoolId: "missing-pool", strictProxy: false },
+  ])("uses the resolved proxy and skips discovery for unavailable proxy config %j", async (unavailableProxy) => {
     configureAccounts();
     const codexProxy = { source: "pool", proxyPoolId: "codex-pool", strictProxy: true };
     resolveConnectionProxyConfig.mockImplementation(async (data) =>
-      data.workspaceId ? codexProxy : { source: "error" });
+      data.workspaceId ? codexProxy : unavailableProxy);
     fetchCatalog.mockImplementation(async () => new Response(null, { status: 503 }));
 
     const models = await buildModelsList(["llm"]);
