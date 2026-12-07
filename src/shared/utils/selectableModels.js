@@ -1,3 +1,4 @@
+import { normalizeOllamaCloudModelId } from "open-sse/services/ollamaCloudModels.js";
 import { applyQoderModelNames } from "@/shared/utils/providerCustomModels";
 // Model-set resolution for dashboard callers that need "the models a user can
 // currently route to". The rules mirror ModelSelectModal's picker memo (kept in
@@ -40,7 +41,7 @@ export const NO_AUTH_PROVIDER_IDS = Object.keys(AI_PROVIDERS)
 // Providers with per-account live catalogs via /api/providers/[id]/models.
 // Single source of truth: ModelSelectModal and the CLI-tool cards import this, so a
 // provider supported by that route cannot be missing from just one picker.
-export const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass", "zed", "claude", "commandcode"];
+export const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass", "zed", "claude", "commandcode", "ollama"];
 
 /**
  * Capabilities carried by a live catalog row, when the provider reports any.
@@ -50,6 +51,7 @@ export const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass", "zed", "c
  */
 export const liveModelCaps = (model) => {
   if (!model) return undefined;
+  if (model.capabilities) return { ...model.capabilities, ...(model.thinking_levels ? { thinking_levels: model.thinking_levels } : {}) };
   const { isVL, isReasoning, contextLength, maxTokens, thinking_levels } = model;
   const hasLevels = Array.isArray(thinking_levels) && thinking_levels.length > 0;
   if (
@@ -256,7 +258,7 @@ export function buildModelGroups({
         const liveProviderModels = asArray(live[providerId]);
         const registeredLlms = customRegisteredModels.filter((m) => !getModelKind(m) || getModelKind(m) === "llm");
         const seen = new Set([...aliasModels, ...registeredLlms].map((m) => m.value));
-        const hardcoded = (liveProviderModels.length > 0 ? liveProviderModels : getModelsByProviderId(providerId))
+        const hardcoded = ((providerId === "ollama" || liveProviderModels.length > 0) ? liveProviderModels : getModelsByProviderId(providerId))
           .filter((m) => !getModelKind(m) || getModelKind(m) === "llm")
           .map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m) }))
           .filter((m) => !seen.has(m.value));
@@ -326,7 +328,7 @@ export function buildModelGroups({
       };
     } else {
       const liveModels = asArray(live[providerId]);
-      const hardcodedModels = liveModels.length > 0
+      const hardcodedModels = (providerId === "ollama" || liveModels.length > 0)
         ? liveModels
         : getModelsByProviderId(providerId);
       let allModels = buildStandardProviderModels({
@@ -360,6 +362,7 @@ export function buildModelGroups({
       ...(disabledModelsSafe[aliasKey] || []),
       ...(disabledModelsSafe[providerId] || []),
     ]);
+    if (providerId === "ollama") for (const id of [...disabledIds]) disabledIds.add(normalizeOllamaCloudModelId(id));
     if (disabledIds.size === 0) return;
     group.models = group.models.filter((m) => !disabledIds.has(m.id));
     if (group.models.length === 0) delete groups[providerId];
@@ -376,6 +379,13 @@ export function buildModelGroups({
     }
     if (explicitEnabled.length > 0) {
       const enabledSet = new Set(explicitEnabled);
+      if (providerId === "ollama") {
+        for (const id of explicitEnabled) {
+          if (typeof id !== "string") continue;
+          const prefix = id.startsWith("ollama/") ? "ollama/" : "";
+          enabledSet.add(prefix + normalizeOllamaCloudModelId(id.slice(prefix.length)));
+        }
+      }
       const alias = group.alias || getProviderAlias(providerId) || providerId;
       group.models = group.models.filter((m) =>
         enabledSet.has(m.id) ||

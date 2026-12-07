@@ -1,0 +1,121 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const state = vi.hoisted(() => ({ connection: {}, disabled: {}, custom: [], aliases: {}, models: [], combos: [], real: false }));
+vi.mock('@/lib/localDb', () => ({ getProviderConnections: async () => [state.connection], getCombos: async () => state.combos, getCustomModels: async () => state.custom, getModelAliases: async () => state.aliases }));
+vi.mock('@/shared/constants/providers', async (importOriginal) => ({ ...(await importOriginal()), FREE_PROVIDERS: {} }));
+vi.mock('@/models', () => ({ getProviderConnectionById: async () => state.connection }));
+vi.mock('@/lib/disabledModelsDb', () => ({ getDisabledModels: async () => state.disabled }));
+vi.mock('open-sse/services/ollamaCloudModels.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    resolveOllamaCloudModels: vi.fn((...args) => state.real ? actual.resolveOllamaCloudModels(...args) : Promise.resolve({models: state.models})),
+  };
+});
+import { GET as getProviderModels } from '@/app/api/providers/[id]/models/route.js';
+import { buildModelsList } from '@/app/api/v1/models/route.js';
+import { GET as getModelInfo } from '@/app/api/v1/models/info/route.js';
+import { resolveOllamaCloudModels, clearOllamaCloudModelsCache } from 'open-sse/services/ollamaCloudModels.js';
+
+describe('Ollama Cloud model listing', () => {
+  beforeEach(() => {
+    state.connection = { id: 'one', provider: 'ollama', isActive: true, providerSpecificData: { enabledModels: ['ollama/foo:cloud', 'ollama/clef:cloud'] } };
+    state.combos = []; state.disabled = {}; state.custom = []; state.aliases = {}; state.real = false;
+    clearOllamaCloudModelsCache();
+    vi.unstubAllGlobals();
+    state.models = [
+      { id: 'foo', kind: 'llm', capabilities: {contextWindow: 123}, thinking: { values: ['low','high'], default: 'high' } },
+      { id: 'clef', kind: 'decision', capabilities: {} },
+      { id: 'other', kind: 'llm', capabilities: {} },
+    ];
+    vi.mocked(resolveOllamaCloudModels).mockClear();
+  });
+  it('enriches allowlisted canonical IDs and derives named thinking levels', async () => {
+    state.models[0].thinking.values.unshift(false, true);
+    const result = await buildModelsList(['llm']);
+    const foo = result.find(m => m.id === 'ollama/foo');
+    expect(foo?.context_length).toBe(123);
+    expect(foo?.thinking_levels).toEqual(['low','high']);
+    expect(result.some(m => m.id === 'ollama/other' || m.id === 'ollama/clef')).toBe(false);
+  });
+  it('uses the exact live Cloud window for nested combo seats', async () => {
+    state.combos = [
+      { name: 'inner', models: ['ollama/foo:cloud(high)'] },
+      { name: 'outer', models: ['inner'] },
+    ];
+    const models = await buildModelsList(['llm']);
+    expect(models.find(m => m.id === 'outer')?.context_length).toBe(123);
+    state.models[0].capabilities = {};
+    expect((await buildModelsList(['llm'])).find(m => m.id === 'outer')?.context_length).toBeUndefined();
+  });
+  it('routes decision to systemone', async () => {
+    expect((await buildModelsList(['systemone'])).some(m => m.id === 'ollama/clef')).toBe(true);
+  });
+  it('uses the same live metadata for individual model info', async () => {
+    const response = await getModelInfo(new Request('http://localhost/v1/models/info?id=ollama/foo:cloud'));
+    expect(await response.json()).toMatchObject({
+      id: 'ollama/foo',
+      kind: 'llm',
+      contextWindow: 123,
+      thinking: { values: ['low','high'], default: 'high' },
+    });
+  });
+  it('normalizes disabled model IDs', async () => {
+    state.disabled = { ollama: ['foo:cloud'] };
+    expect((await buildModelsList(['llm'])).some(m => m.id === 'ollama/foo')).toBe(false);
+  });
+  it('skips dynamic fetch on request', async () => {
+    await buildModelsList(['llm'], {skipDynamicFetch: true});
+    expect(resolveOllamaCloudModels).not.toHaveBeenCalled();
+  });
+  it('does not expose cloud embeddings', async () => {
+    state.connection.providerSpecificData.enabledModels = [];
+    state.models.push({id:'embed',kind:'embedding',capabilities:{}});
+    expect((await buildModelsList(['embedding'])).some(m => m.id === 'ollama/embed')).toBe(false);
+  });
+  it('deduplicates custom and aliased IDs without widening the allowlist', async () => {
+    state.custom = [{id:'foo:cloud',providerAlias:'ollama'}, {id:'other',providerAlias:'ollama'}];
+    state.aliases = { first:'ollama/foo:cloud', second:'ollama/other' };
+    const models = await buildModelsList(['llm']);
+    expect(models.filter(m => m.id === 'ollama/foo')).toHaveLength(1);
+    expect(models.some(m => m.id === 'ollama/other')).toBe(false);
+  });
+  it('filters and enriches provider picker, preserving boolean thinking', async () => {
+    state.models[0].kind = 'imageToText';
+    state.models[0].thinking = {values:[true,false], default:false};
+    const response = await getProviderModels(null, {params: Promise.resolve({id:'one'})});
+    const data = await response.json();
+    expect(data.models.map(m => m.id)).toEqual(['foo','clef']);
+    expect(data.models.map(m => m.kind)).toEqual(['llm','systemone']);
+    expect(data.models[0].thinking).toEqual({values:[true,false], default:false});
+    expect(data.models[0].thinking_levels).toBeUndefined();
+  });
+
+  it('uses the real resolver through the route with fake Cloud responses', async () => {
+    state.real = true;
+    const calls = [];
+    vi.stubGlobal('fetch', async (url, options) => {
+      calls.push([String(url), options?.method || 'GET']);
+      if (String(url).endsWith('/api/tags')) return Response.json({models:[{name:'foo:cloud',capabilities:['completion','thinking']}]});
+      if (String(url).endsWith('/api/show')) return Response.json({
+        model_info: {'general.architecture':'gptoss','gptoss.context_length':131072},
+        thinking: {values:['low','high'],default:'high'},
+      });
+      throw new Error('unexpected network request');
+    });
+    try {
+      const model = (await buildModelsList(['llm'])).find(m => m.id === 'ollama/foo');
+      expect(model?.context_length).toBe(131072);
+      expect(model?.thinking_levels).toEqual(['low','high']);
+      expect(calls).toEqual([['https://ollama.com/api/tags','GET'],['https://ollama.com/api/show','POST']]);
+    } finally { vi.unstubAllGlobals(); clearOllamaCloudModelsCache(); }
+  });
+  it('exposes dedicated Ollama Search in webSearch but not chat', async () => {
+    state.connection = {id:'search',provider:'ollama-search',isActive:true};
+    const search = await buildModelsList(['webSearch']);
+    const chat = await buildModelsList(['llm']);
+    expect(search.some(m => m.id === 'ollama-search/search' && m.kind === 'webSearch')).toBe(true);
+    expect(chat.some(m => m.id.startsWith('ollama-search/'))).toBe(false);
+  });
+
+});
