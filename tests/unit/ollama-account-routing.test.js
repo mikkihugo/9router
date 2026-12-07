@@ -25,3 +25,15 @@ it("uses the account allowed to serve a canonical hosted tag", async () => {
   expect(await getProviderCredentials("ollama", null, "gemma4:4b")).toBeNull();
   expect((await getProviderCredentials("ollama", null, "webfetch:ollama"))?.connectionId).toBe("denied");
 });
+
+
+it("recognizes thinking overrides in saved Cloud allowlist IDs without merging other suffixes", async () => {
+  getProviderConnections.mockResolvedValue([
+    { id: "allowed", providerSpecificData: { enabledModels: ["ollama/gemma4:cloud(low)"] } },
+  ]);
+  expect(await getProviderCredentials("ollama", null, "gemma4:31b(unknown)")).toBeNull();
+  expect(await getProviderCredentials("ollama", null, "gemma4:31b(constructor)")).toBeNull();
+  expect(await getProviderCredentials("ollama", null, "gemma4:4b(high)")).toBeNull();
+  const credentials = await getProviderCredentials("ollama", null, "gemma4:31b(high)");
+  expect(credentials?.connectionId).toBe("allowed");
+});
