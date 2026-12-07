@@ -165,6 +165,68 @@ describe('Ollama Cloud model listing', () => {
     }
   });
 
+  it('uses the same model identity as account routing in both listings', async () => {
+    state.connection.providerSpecificData = {
+      prefix: 'cloud-team',
+      enabledModels: ['cloud-team/gemma4:cloud(low)', 'ollama/gpt-oss:120b(unknown)'],
+    };
+    state.models = [
+      { id: 'gemma4:31b', kind: 'llm', capabilities: { contextWindow: 123 } },
+      { id: 'gemma4:4b', kind: 'llm' },
+      { id: 'gpt-oss:120b', kind: 'llm' },
+    ];
+    const listed = await getModels(new Request('http://localhost/v1/models'));
+    const picker = await getProviderModels(null, { params: Promise.resolve({ id: 'one' }) });
+    expect((await listed.json()).data).toEqual([
+      expect.objectContaining({ id: 'cloud-team/gemma4:31b', context_length: 123 }),
+    ]);
+    expect((await picker.json()).models.map(model => model.id)).toEqual(['gemma4:31b']);
+    const { buildModelGroups } = await import('@/shared/utils/selectableModels.js');
+    const connections = [state.connection];
+    const groups = buildModelGroups({ connections, allConnections: connections, liveModels: { ollama: state.models } });
+    expect(groups.ollama.models.map(model => model.id)).toEqual(['gemma4:31b']);
+  });
+
+  it('recovers failed show details on the next public listing without expiring the cache', async () => {
+    state.real = true;
+    state.connection.providerSpecificData.enabledModels = [];
+    let recovered = false;
+    const showCalls = [];
+    vi.stubGlobal('fetch', async (url, options) => {
+      if (String(url).endsWith('/api/tags')) return Response.json({ models: [
+        { name: 'gemma4:31b' },
+        { name: 'unfamiliar-vision' },
+        { name: 'gpt-oss:20b', capabilities: ['embedding'] },
+        { name: 'gpt-oss:120b', capabilities: ['completion'] },
+      ] });
+      const { model } = JSON.parse(options.body);
+      showCalls.push(model);
+      if (model === 'gemma4:31b' && !recovered) return new Response(null, { status: 503 });
+      if (model === 'gemma4:31b' || model === 'gpt-oss:120b') {
+        return Response.json({ model_info: { 'general.architecture': 'hosted', 'hosted.context_length': 131072 } });
+      }
+      return Response.json({});
+    });
+    try {
+      const list = async () => (await (await getModels(new Request('http://localhost/v1/models'))).json()).data;
+      const before = await list();
+      expect(before.map(model => model.id)).toEqual(['ollama/gemma4:31b', 'ollama/gpt-oss:120b']);
+      expect(before[0].context_length).toBeUndefined();
+      expect(before[1].context_length).toBe(131072);
+
+      recovered = true;
+      showCalls.length = 0;
+      const after = await list();
+      expect(after.map(model => model.id)).toEqual(['ollama/gemma4:31b', 'ollama/gpt-oss:120b']);
+      expect(after.map(model => model.context_length)).toEqual([131072, 131072]);
+      expect(showCalls).toEqual(['gemma4:31b']);
+      expect(await list()).toEqual(after);
+      expect(showCalls).toEqual(['gemma4:31b']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('exposes dedicated Ollama Search in webSearch but not chat', async () => {
     state.connection = {id:'search',provider:'ollama-search',isActive:true};
     const search = await buildModelsList(['webSearch']);
