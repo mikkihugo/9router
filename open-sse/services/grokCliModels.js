@@ -76,6 +76,7 @@ export async function resolveGrokCliModels(credentials, options = {}) {
     log = console,
     proxyOptions = null,
     onCredentialsRefreshed,
+    signal,
   } = options;
   let accessToken = credentials?.accessToken;
   if (!accessToken) return { models: [], warning: "Grok CLI access token is missing." };
@@ -85,6 +86,7 @@ export async function resolveGrokCliModels(credentials, options = {}) {
     {
       method: "GET",
       headers: buildHeaders(token, credentials?.providerSpecificData),
+      ...(signal ? { signal } : {}),
     },
     proxyOptions,
   );
