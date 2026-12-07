@@ -38,6 +38,20 @@ export function errorResponse(statusCode, message, extraHeaders = null) {
   });
 }
 
+// Keep locally generated capability errors distinct from upstream failures,
+// even when both use the same HTTP status.
+const requestScopedErrors = new WeakSet();
+
+export function requestScopedErrorResponse(statusCode, message) {
+  const response = errorResponse(statusCode, message);
+  requestScopedErrors.add(response);
+  return response;
+}
+
+export function isRequestScopedErrorResponse(response) {
+  return requestScopedErrors.has(response);
+}
+
 /**
  * Write error to SSE stream (for streaming)
  * @param {WritableStreamDefaultWriter} writer - Stream writer

@@ -1,15 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { getProviderConnections, getDisabledModels, fetchCatalog, resolveConnectionProxyConfig } = vi.hoisted(() => ({
+const { getProviderConnections, getDisabledModels, fetchCatalog, resolveConnectionProxyConfig, getCombos } = vi.hoisted(() => ({
   getProviderConnections: vi.fn(),
   getDisabledModels: vi.fn(),
   fetchCatalog: vi.fn(),
+  getCombos: vi.fn(async () => []),
   resolveConnectionProxyConfig: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections,
-  getCombos: async () => [],
+  getCombos,
   getCustomModels: async () => [],
   getModelAliases: async () => ({}),
   getProviderConnectionById: vi.fn(),
@@ -60,6 +61,7 @@ function configureAccounts() {
 afterEach(() => {
   vi.unstubAllGlobals();
   fetchCatalog.mockReset();
+  getCombos.mockResolvedValue([]);
 });
 
 describe("subscription model metadata in /v1/models", () => {
@@ -197,4 +199,46 @@ describe("subscription model metadata in /v1/models", () => {
     }
     expect(fetchCatalog.mock.calls.filter(([url]) => isSubscriptionRequest(url))).toHaveLength(0);
   });
+});
+
+it.each(["live", "timeout"])("publishes the effective context and selectable windows for subscription combo seats on %s", async (source) => {
+  configureAccounts();
+  getCombos.mockResolvedValue([
+    { name: "reserve", models: ["cx/gpt-reserve"] },
+    { name: "grok", models: ["gcli/grok-4.7(high)"] },
+    { name: "extended", models: ["cx/gpt-6.2-sol[1m]"] },
+    { name: "mixed", models: ["reserve", "grok"] },
+  ]);
+  fetchCatalog.mockImplementation(async url => {
+    if (source === "timeout") throw new DOMException("Timed out", "TimeoutError");
+    if (new URL(url).pathname === "/backend-api/codex/models") {
+      return Response.json({ models: [
+        { slug: "gpt-reserve", context_window: 280000, max_context_window: 880000 },
+        { slug: "gpt-6.2-sol", context_window: 400000, max_context_window: 872000 },
+      ] });
+    }
+    return Response.json({ data: [
+      { id: "grok-4.7", context_window: 250000, context_windows: [250000, 490000] },
+    ] });
+  });
+  const models = await buildModelsList(["llm"]);
+  const row = id => models.find(model => model.id === id);
+  for (const [combo, seat] of [["reserve", "cx/gpt-reserve"], ["grok", "gcli/grok-4.7"], ["extended", "cx/gpt-6.2-sol[1m]"]]) {
+    expect(row(combo).context_length).toBe(row(seat).context_length);
+    expect(row(combo).max_context_length).toBe(row(seat).max_context_length);
+    expect(row(combo).context_windows).toEqual(row(seat).context_windows);
+  }
+  expect(row("reserve")).toMatchObject({
+    context_length: source === "live" ? 280000 : 272000,
+    max_context_length: source === "live" ? 880000 : 872000,
+  });
+  expect(row("grok")).toMatchObject({
+    context_length: source === "live" ? 250000 : 256000,
+    context_windows: source === "live" ? [250000, 490000] : [256000, 500000],
+  });
+  if (source === "live") {
+    expect(row("extended")).toMatchObject({ context_length: 872000, max_context_length: 872000 });
+  }
+  expect(row("mixed").context_length).toBe(source === "live" ? 250000 : 256000);
+  expect(row("mixed").max_context_length).toBe(source === "live" ? 490000 : 500000);
 });
