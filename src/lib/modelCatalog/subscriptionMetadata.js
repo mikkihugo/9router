@@ -2,6 +2,31 @@ function positiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+// Observed subscription metadata for the models that must remain usable when
+// discovery times out. Live values take precedence when available.
+const verifiedFallbacks = new Map([
+  ["codex/gpt-reserve", { capabilities: { contextWindow: 272000 }, maxContextWindow: 872000 }],
+  ["grok-cli/grok-4.7", { capabilities: { contextWindow: 256000 }, contextWindows: [256000, 500000] }],
+]);
+
+export function withSubscriptionFallback(providerId, modelId, metadata) {
+  const fallback = verifiedFallbacks.get(`${providerId}/${modelId}`);
+  if (!fallback) return metadata;
+  return {
+    ...fallback,
+    ...metadata,
+    capabilities: { ...fallback.capabilities, ...metadata?.capabilities },
+  };
+}
+
+export function subscriptionWindowFields(metadata) {
+  const fields = {};
+  if (metadata?.capabilities?.contextWindow) fields.context_length = metadata.capabilities.contextWindow;
+  if (metadata?.contextWindows) fields.context_windows = metadata.contextWindows;
+  if (metadata?.maxContextWindow) fields.max_context_length = metadata.maxContextWindow;
+  return fields;
+}
+
 // Use the default the subscription endpoint actually returns. Extended
 // windows are choices and do not replace the default.
 export function getSubscriptionModelMetadata(model) {

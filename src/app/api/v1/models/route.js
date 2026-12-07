@@ -16,7 +16,11 @@ import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoder
 import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels, resolveClineModels } from "open-sse/services/clinepassModels.js";
 import { resolveCodexModels } from "open-sse/services/codexModels.js";
-import { getSubscriptionModelMetadata } from "@/lib/modelCatalog/subscriptionMetadata.js";
+import {
+  getSubscriptionModelMetadata,
+  subscriptionWindowFields,
+  withSubscriptionFallback,
+} from "@/lib/modelCatalog/subscriptionMetadata.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
@@ -153,20 +157,14 @@ const LIVE_MODEL_RESOLVERS = {
     });
     return result?.models?.length ? { models: result.models } : null;
   },
-  "grok-cli": async (conn) => {
-    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+  "grok-cli": async (conn, { signal, proxyOptions } = {}) => {
     const result = await resolveGrokCliModels({
       ...conn,
       connectionId: conn.id,
     }, {
       log: console,
-      proxyOptions: {
-        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
-        connectionProxyUrl: proxy.connectionProxyUrl || "",
-        connectionNoProxy: proxy.connectionNoProxy || "",
-        vercelRelayUrl: proxy.vercelRelayUrl || "",
-        strictProxy: proxy.strictProxy === true,
-      },
+      signal,
+      proxyOptions,
       onCredentialsRefreshed: async (refreshed) => {
         await updateProviderCredentials(conn.id, {
           ...refreshed,
@@ -207,6 +205,35 @@ const LIVE_MODEL_RESOLVERS = {
     return { models: result.models.map(({ id, name }) => ({ id, name })) };
   },
 };
+
+// Bound the entire read, including proxy lookup and parsing. Both subscription
+// reads start together, and listing never rotates a snapshot's credentials.
+async function loadSubscriptionModels(provider, conn) {
+  if (!conn) return null;
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, 3000);
+  });
+  const access = { ...conn, refreshToken: undefined };
+  const resolver = provider === "codex" ? resolveCodexModels : LIVE_MODEL_RESOLVERS[provider];
+  try {
+    const discovery = async () => {
+      const proxyOptions = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+      const missingPool = proxyOptions.source === "none" && proxyOptions.proxyPoolId;
+      if (controller.signal.aborted || proxyOptions.source === "error" || missingPool) return null;
+      return resolver(access, { signal: controller.signal, proxyOptions });
+    };
+    return await Promise.race([discovery(), deadline]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const parseOpenAIStyleModels = (data) => {
   if (Array.isArray(data)) return data;
@@ -428,6 +455,9 @@ export async function buildModelsList(kindFilter, options = {}) {
   }
 
   const models = [];
+  const subscriptionModels = kindFilter.includes(LLM_KIND) && !skipDynamicFetch
+    ? new Map(["codex", "grok-cli"].map((id) => [id, loadSubscriptionModels(id, activeConnectionByProvider.get(id))]))
+    : new Map();
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
   );
@@ -467,11 +497,13 @@ export async function buildModelsList(kindFilter, options = {}) {
       for (const model of providerModels) {
         if (!kindFilter.includes(modelKind(model))) continue;
         if (isDisabled(alias, model.id) || isDisabled(providerId, model.id)) continue;
+        const native = withSubscriptionFallback(providerId, model.id);
         models.push({
           id: `${alias}/${model.id}`,
           object: "model",
           owned_by: alias,
-          capabilities: getCapabilitiesForModel(alias, model.id),
+          capabilities: { ...getCapabilitiesForModel(alias, model.id), ...native?.capabilities },
+          ...subscriptionWindowFields(native),
         });
       }
     }
@@ -541,37 +573,25 @@ export async function buildModelsList(kindFilter, options = {}) {
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      const needsGrokMetadata = providerId === "grok-cli" && kindFilter.includes(LLM_KIND);
-      if (providerId === "codex" && kindFilter.includes(LLM_KIND)) {
-        const { models: codexModels = [] } = await resolveCodexModels(conn, {
-          onCredentialsRefreshed: (credentials) => updateProviderCredentials(conn.id, credentials),
-        });
-        for (const model of codexModels) {
-          subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
-        }
+      const nativeModels = await subscriptionModels.get(providerId);
+      for (const model of nativeModels?.models || []) {
+        subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
       }
-      if (liveResolver && (!hasExplicitEnabledModels || needsGrokMetadata)) {
+      if (liveResolver && !hasExplicitEnabledModels) {
         try {
-          const live = await liveResolver(conn);
+          const live = providerId === "grok-cli" ? nativeModels : await liveResolver(conn);
           if (live?.models?.length) {
-            if (needsGrokMetadata) {
-              for (const model of live.models) {
-                subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
-              }
-            }
-            if (!hasExplicitEnabledModels) {
-              rawModelIds = live.models.map((m) => m.id);
-              liveModelKindById = new Map(
-                live.models
-                  .filter((m) => m?.id)
-                  .map((m) => [m.id, modelKind(m)])
-              );
-              liveCapabilitiesById = new Map(
-                live.models
-                  .filter((m) => m?.id && m.capabilities)
-                  .map((m) => [m.id, m.capabilities])
-              );
-            }
+            rawModelIds = live.models.map((m) => m.id);
+            liveModelKindById = new Map(
+              live.models
+                .filter((m) => m?.id)
+                .map((m) => [m.id, modelKind(m)])
+            );
+            liveCapabilitiesById = new Map(
+              live.models
+                .filter((m) => m?.id && m.capabilities)
+                .map((m) => [m.id, m.capabilities])
+            );
           }
         } catch (err) {
           console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
@@ -659,7 +679,9 @@ export async function buildModelsList(kindFilter, options = {}) {
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
         const codexExtended = providerId === "codex" && modelId.endsWith("[1m]");
         const upstreamId = codexExtended ? getModelUpstreamId(staticAlias, modelId) : modelId;
-        const native = kind === LLM_KIND ? subscriptionMetadataById.get(upstreamId) : null;
+        const native = kind === LLM_KIND
+          ? withSubscriptionFallback(providerId, upstreamId, subscriptionMetadataById.get(upstreamId))
+          : null;
         // The Codex extended alias is deliberately advertised with the selectable
         // ceiling, while the base model uses the endpoint's default.
         const nativeCaps = codexExtended
@@ -668,8 +690,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         const caps = nativeCaps
           ? { ...getCapabilitiesForModel(providerId, modelId, catalogProvider), ...liveCaps, ...nativeCaps }
           : liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
-        if (native?.contextWindows) model.context_windows = native.contextWindows;
-        if (native?.maxContextWindow) model.max_context_length = native.maxContextWindow;
+        Object.assign(model, subscriptionWindowFields(native));
         if (caps) model.capabilities = caps;
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
