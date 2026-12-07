@@ -79,7 +79,7 @@ export default {
     // absent from backend-api/codex/models for ChatGPT accounts and return HTTP 400 (#4202, #4848).
     // gpt-daybreak-blue-latest and gpt-reserve added: confirmed live via backend-api/codex/models (#4202).
     { id: "gpt-daybreak-blue-latest", name: "GPT Daybreak Blue" },
-    { id: "gpt-reserve", name: "GPT Reserve" },
+    { id: "gpt-reserve", name: "GPT Reserve", thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
     // Codex CLI's auto-review virtual model. Unlike the "-review" variants above it is not derived
     // from a base model, so it is forwarded verbatim instead of having "-review" stripped (#1398).
     { id: "codex-auto-review", name: "Codex Auto Review", upstreamModelId: "codex-auto-review", quotaFamily: "review" },
