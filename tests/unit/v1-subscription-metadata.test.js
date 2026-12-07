@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { getProviderConnections, fetchCatalog, resolveConnectionProxyConfig } = vi.hoisted(() => ({
+const { getProviderConnections, getDisabledModels, fetchCatalog, resolveConnectionProxyConfig } = vi.hoisted(() => ({
   getProviderConnections: vi.fn(),
+  getDisabledModels: vi.fn(),
   fetchCatalog: vi.fn(),
   resolveConnectionProxyConfig: vi.fn(),
 }));
@@ -14,11 +15,7 @@ vi.mock("@/lib/localDb", () => ({
   getProviderConnectionById: vi.fn(),
   updateProviderConnection: vi.fn(),
 }));
-vi.mock("@/lib/disabledModelsDb", () => ({
-  getDisabledModels: async () => ({
-    cx: ["gpt-5.6-sol-review", "gpt-5.6-terra-review", "gpt-5.6-luna-review"],
-  }),
-}));
+vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels }));
 vi.mock("open-sse/utils/proxyFetch.js", async (importOriginal) => ({
   ...await importOriginal(),
   proxyAwareFetch: fetchCatalog,
@@ -36,6 +33,9 @@ const isSubscriptionRequest = (url) => {
 
 function configureAccounts() {
   resolveConnectionProxyConfig.mockResolvedValue({});
+  getDisabledModels.mockResolvedValue({
+    cx: ["gpt-5.6-sol-review", "gpt-5.6-terra-review", "gpt-5.6-luna-review"],
+  });
   getProviderConnections.mockResolvedValue([
     {
       id: "codex-fixture",
@@ -175,9 +175,10 @@ describe("subscription model metadata in /v1/models", () => {
     }
   });
 
-  it("preserves observed metadata and disables in the static catalog", async () => {
+  it.each([false, true])("preserves metadata and hides review aliases on static fallback (disable lookup fails: %s)", async (disableLookupFailed) => {
     configureAccounts();
     getProviderConnections.mockRejectedValueOnce(new Error("connections unavailable"));
+    if (disableLookupFailed) getDisabledModels.mockRejectedValueOnce(new Error("disables unavailable"));
     fetchCatalog.mockImplementation(async () => new Response(null, { status: 404 }));
 
     const models = await buildModelsList(["llm"]);
