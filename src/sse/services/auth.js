@@ -3,6 +3,7 @@ import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/con
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
+import { normalizeOllamaCloudModelId } from "open-sse/services/ollamaCloudModels.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
@@ -86,7 +87,19 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       };
     }
 
-    const connections = await getProviderConnections({ provider: providerId, isActive: true });
+    let connections = await getProviderConnections({ provider: providerId, isActive: true });
+    if (providerId === "ollama" && model && model !== "webfetch:ollama") {
+      const canonicalModel = normalizeOllamaCloudModelId(model);
+      connections = connections.filter(({ providerSpecificData }) => {
+        const { enabledModels, prefix } = providerSpecificData || {};
+        if (!Array.isArray(enabledModels) || !enabledModels.length) return true;
+        return enabledModels.some((id) => {
+          if (typeof id !== "string") return false;
+          const alias = ["ollama", prefix].find(alias => alias && id.startsWith(`${alias}/`));
+          return normalizeOllamaCloudModelId(alias ? id.slice(alias.length + 1) : id) === canonicalModel;
+        });
+      });
+    }
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
