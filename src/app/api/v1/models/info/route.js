@@ -1,4 +1,5 @@
 import { PROVIDER_MODELS } from "open-sse/config/providerModels.js";
+import { normalizeOllamaCloudModelId, resolveOllamaCloudModels } from "open-sse/services/ollamaCloudModels.js";
 import { AI_PROVIDERS, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { getModelKind } from "@/shared/constants/models";
 
@@ -9,6 +10,7 @@ const KIND_ENDPOINT = {
   stt: "/v1/audio/transcriptions",
   embedding: "/v1/embeddings",
   imageToText: "/v1/chat/completions",
+  systemone: "/v1/systemone",
   webSearch: "/v1/search",
   webFetch: "/v1/fetch",
 };
@@ -42,13 +44,27 @@ function buildInfo({ alias, providerId, model, kind, providerInfo }) {
 
 // id format: "{alias}/{modelId}" - alias may also be providerId
 // requestedKind: optional, disambiguates duplicate ids across kinds (e.g. gemini-2.5-pro llm vs stt)
-function lookup(fullId, requestedKind) {
+async function lookup(fullId, requestedKind) {
   if (!fullId || !fullId.includes("/")) return null;
   const slash = fullId.indexOf("/");
   const alias = fullId.slice(0, slash);
   const modelId = fullId.slice(slash + 1);
   const providerId = ALIAS_TO_ID[alias] || alias;
   const providerInfo = AI_PROVIDERS[providerId];
+
+  if (providerId === "ollama" && modelId !== "fetch") {
+    const catalog = await resolveOllamaCloudModels();
+    if (catalog) {
+      const model = catalog.models.find(row => row.id === normalizeOllamaCloudModelId(modelId));
+      const kind = model?.kind === "decision" ? "systemone" : model?.kind;
+      if (!kind || kind === "embedding" || kind === "unknown") return null;
+      if (requestedKind && requestedKind !== kind && !(requestedKind === "llm" && kind === "imageToText")) return null;
+      const info = buildInfo({ alias, providerId, model, kind, providerInfo });
+      if (model.capabilities?.contextWindow) info.contextWindow = model.capabilities.contextWindow;
+      if (model.thinking) info.thinking = model.thinking;
+      return info;
+    }
+  }
 
   // PROVIDER_MODELS lookup (by alias key, fallback to providerId)
   const list = PROVIDER_MODELS[alias] || PROVIDER_MODELS[providerId] || [];
@@ -93,7 +109,7 @@ export async function GET(request) {
       { status: 400, headers: { "Access-Control-Allow-Origin": "*" } },
     );
   }
-  const info = lookup(id, kind);
+  const info = await lookup(id, kind);
   if (!info) {
     return Response.json(
       { error: { message: `Model not found: ${id}`, type: "not_found" } },

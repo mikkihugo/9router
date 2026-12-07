@@ -43,6 +43,15 @@ describe("Ollama Local Embeddings Integration", () => {
     vi.unstubAllGlobals();
   });
 
+  it("rejects Cloud embeddings without contacting a Local host", async () => {
+    const result = await handleEmbeddingsCore(makeOptions({
+      modelInfo: { provider: "ollama", model: "embeddinggemma" },
+    }));
+
+    expect(result.status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("wires ollama-local into media-providers embedding (serviceKind, adapter, config, models)", () => {
     const provider = AI_PROVIDERS["ollama-local"];
     expect(provider).toBeDefined();

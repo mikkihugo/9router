@@ -1,5 +1,7 @@
 "use client";
 
+import { normalizeOllamaCloudModelId } from "open-sse/services/ollamaCloudModels.js";
+
 import { applyQoderModelNames } from "@/shared/utils/providerCustomModels";
 
 import { useState, useMemo, useEffect } from "react";
@@ -151,6 +153,7 @@ export default function ModelSelectModal({
   const zedConnectionIds = liveConnectionIdsByProvider.zed;
   const claudeConnectionIds = liveConnectionIdsByProvider.claude;
   const commandcodeConnectionIds = liveConnectionIdsByProvider.commandcode;
+  const ollamaConnectionIds = liveConnectionIdsByProvider.ollama;
 
   const cursorModels = useLiveProviderModels(isOpen, cursorConnectionIds, "Cursor");
   const clineModels = useLiveProviderModels(isOpen, clineConnectionIds, "Cline");
@@ -158,6 +161,7 @@ export default function ModelSelectModal({
   const zedModels = useLiveProviderModels(isOpen, zedConnectionIds, "Zed");
   const claudeModels = useLiveProviderModels(isOpen, claudeConnectionIds, "Claude");
   const commandcodeModels = useLiveProviderModels(isOpen, commandcodeConnectionIds, "CommandCode");
+  const ollamaModels = useLiveProviderModels(isOpen, ollamaConnectionIds, "Ollama Cloud");
 
 
   const fetchCombos = async () => {
@@ -238,6 +242,7 @@ export default function ModelSelectModal({
       zed: zedModels,
       claude: claudeModels,
       commandcode: commandcodeModels,
+      ollama: ollamaModels,
     };
 
     // Kinds where the provider IS the model (no per-model selection needed)
@@ -420,7 +425,7 @@ export default function ModelSelectModal({
         };
       } else {
         const liveModels = liveModelsByProvider[providerId] || [];
-        const hardcodedModels = liveModels.length > 0
+        const hardcodedModels = (providerId === "ollama" || liveModels.length > 0)
           ? liveModels
           : getModelsByProviderId(providerId);
         const hardcodedIds = new Set(hardcodedModels.map((m) => m.id));
@@ -485,6 +490,7 @@ export default function ModelSelectModal({
         ...(disabledModels[aliasKey] || []),
         ...(disabledModels[providerId] || []),
       ]);
+      if (providerId === "ollama") for (const id of [...disabledIds]) disabledIds.add(normalizeOllamaCloudModelId(id));
       if (disabledIds.size === 0) return;
       group.models = group.models.filter((m) => !disabledIds.has(m.id));
       if (group.models.length === 0) delete groups[providerId];
@@ -501,6 +507,13 @@ export default function ModelSelectModal({
       }
       if (explicitEnabled.length > 0) {
         const enabledSet = new Set(explicitEnabled);
+        if (providerId === "ollama") {
+        for (const id of explicitEnabled) {
+          if (typeof id !== "string") continue;
+          const prefix = id.startsWith("ollama/") ? "ollama/" : "";
+          enabledSet.add(prefix + normalizeOllamaCloudModelId(id.slice(prefix.length)));
+        }
+      }
         const alias = group.alias || getProviderAlias(providerId) || providerId;
         group.models = group.models.filter((m) =>
           enabledSet.has(m.id) ||
@@ -513,7 +526,7 @@ export default function ModelSelectModal({
     });
 
     return groups;
-  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, cursorModels, clineModels, clinepassModels, zedModels, claudeModels, commandcodeModels]);
+  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, cursorModels, clineModels, clinepassModels, zedModels, claudeModels, commandcodeModels, ollamaModels]);
 
   // Parse search query into structured query (regex, positive tokens, negative tokens)
   const parsedQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);

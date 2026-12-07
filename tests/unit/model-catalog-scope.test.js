@@ -18,6 +18,8 @@ const upstream = {
   moonshotai: { models: { "kimi-k3": { modalities: { input: ["text"] } } } },
   kilo: { models: { "kilo-auto/efficient": { modalities: { input: ["text", "image"] } } } },
   kenari: { models: { "glm-5-3-flash": { limit: { context: 1000000, output: 131072 } } } },
+  // models.dev files the hosted tier under "ollama-cloud", never "ollama"
+  "ollama-cloud": { models: { "glm-5.3-flash": { modalities: { input: ["text", "image"] }, limit: { context: 1000000, output: 131072 } } } },
 };
 // The registry snapshot the sync feeds build(): local ids, with the capabilities
 // the tables resolve on their own.
@@ -26,6 +28,7 @@ const entries = [
   { provider: "glm-cn", model: "glm-5-canary", current: { contextWindow: 200000, maxOutput: 128000 } },
   { provider: "zhipu", model: "glm-5-canary", current: { contextWindow: 200000, maxOutput: 128000 } },
   { provider: "kimi", model: "kimi-k3", current: { contextWindow: 128000, maxOutput: 32000 } },
+  { provider: "ollama", model: "glm-5.3-flash", current: { contextWindow: 128000, maxOutput: 32000 } },
 ];
 
 let build, getCatalogModalities, getCatalogLimits, invalidateCatalog, syncModelCatalog, startModelCatalogSync, capabilities;
@@ -79,6 +82,17 @@ describe("model catalog", () => {
     expect(models["zhipuai:glm-5-canary"]).toEqual({ vision: true, pdf: true });
     expect(getCatalogModalities("glm-cn", "glm-5-canary")).toEqual({ vision: true, pdf: true });
     expect(getCatalogModalities("zhipu", "glm-5-canary")).toEqual({ vision: true, pdf: true });
+  });
+
+  it("aliases models.dev's ollama-cloud to the local ollama id", () => {
+    const { models, providers } = build(upstream, entries);
+    // filed under the local id requests arrive with, and under the upstream name
+    expect(models["ollama:glm-5.3-flash"]).toEqual({ vision: true });
+    expect(models["ollama-cloud:glm-5.3-flash"]).toEqual({ vision: true });
+    expect(getCatalogModalities("ollama", "glm-5.3-flash")).toEqual({ vision: true });
+    // limits resolve through the alias too, not just modalities
+    expect(providers.ollama?.["glm-5.3-flash"]).toEqual({ contextWindow: 1000000, maxOutput: 131072 });
+    expect(getCatalogLimits("ollama", "glm-5.3-flash")).toEqual({ contextWindow: 1000000, maxOutput: 131072 });
   });
 
   it("does not hand a router mode another vendor's modalities", () => {
@@ -165,7 +179,6 @@ describe("catalog schema", () => {
   it("rebuilds an older-schema file instead of trusting its etag", async () => {
     fs.writeFileSync(catalogFile, JSON.stringify({ v: 1, etag: 'W/"old"', models: {}, providers: {} }));
     invalidateCatalog();
-    startModelCatalogSync();   // picks the file's etag + schema version back up
 
     const sent = [];
     const realFetch = globalThis.fetch;
@@ -174,6 +187,7 @@ describe("catalog schema", () => {
       return { ok: true, status: 200, headers: new Map([["etag", 'W/"new"']]), json: async () => upstream };
     };
     try {
+      startModelCatalogSync(); // Load the old schema after installing the fetch stub.
       expect((await syncModelCatalog()).status).toBe("updated");
     } finally {
       globalThis.fetch = realFetch;
