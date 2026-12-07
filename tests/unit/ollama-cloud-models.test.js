@@ -57,3 +57,35 @@ it.each([
 ])('normalizes %s while retaining the thinking override', (input, expected) => {
   expect(normalizeOllamaCloudModelId(input)).toBe(expected);
 });
+
+
+it('backs off persistent show failures without blocking warm reads', async () => {
+  const startedAt = Date.now();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+  let resolveFirstRetry;
+  const firstRetry = new Promise(resolve => { resolveFirstRetry = resolve; });
+  let showCalls = 0;
+  const fetcher = async url => {
+    if (url.endsWith('/api/tags')) return Response.json({ models: [{ name: 'gemma4:31b' }] });
+    showCalls++;
+    if (showCalls === 2) return firstRetry;
+    return new Response(null, { status: 503 });
+  };
+  const lookup = () => resolveOllamaCloudModels({}, { fetch: fetcher });
+  try {
+    await lookup();
+    const warm = lookup();
+    resolveFirstRetry(new Response(null, { status: 503 }));
+    await warm;
+    await new Promise(resolve => setImmediate(resolve));
+    await Promise.all([lookup(), lookup()]);
+    expect(showCalls).toBe(2);
+
+    now.mockReturnValue(startedAt + 5000);
+    await lookup();
+    expect(showCalls).toBe(3);
+    await new Promise(resolve => setImmediate(resolve));
+  } finally {
+    now.mockRestore();
+  }
+});

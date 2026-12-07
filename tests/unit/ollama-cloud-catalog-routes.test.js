@@ -187,7 +187,7 @@ describe('Ollama Cloud model listing', () => {
     expect(groups.ollama.models.map(model => model.id)).toEqual(['gemma4:31b']);
   });
 
-  it('recovers failed show details on the next public listing without expiring the cache', async () => {
+  it('recovers failed show details on later public listings without expiring the cache', async () => {
     state.real = true;
     state.connection.providerSpecificData.enabledModels = [];
     let recovered = false;
@@ -216,9 +216,13 @@ describe('Ollama Cloud model listing', () => {
 
       recovered = true;
       showCalls.length = 0;
-      const after = await list();
-      expect(after.map(model => model.id)).toEqual(['ollama/gemma4:31b', 'ollama/gpt-oss:120b']);
-      expect(after.map(model => model.context_length)).toEqual([131072, 131072]);
+      expect(await list()).toEqual(before);
+      const after = await vi.waitFor(async () => {
+        const models = await list();
+        expect(models.map(model => model.id)).toEqual(['ollama/gemma4:31b', 'ollama/gpt-oss:120b']);
+        expect(models.map(model => model.context_length)).toEqual([131072, 131072]);
+        return models;
+      });
       expect(showCalls).toEqual(['gemma4:31b']);
       expect(await list()).toEqual(after);
       expect(showCalls).toEqual(['gemma4:31b']);
@@ -227,31 +231,56 @@ describe('Ollama Cloud model listing', () => {
     }
   });
 
-  it('uses one catalog snapshot for the combo and direct model during immediate show recovery', async () => {
+  it('serves concurrent warm listings during an unresolved show retry and publishes recovery', async () => {
     state.real = true;
     state.connection.providerSpecificData.enabledModels = [];
     state.combos = [{ name: 'gemma-combo', models: ['ollama/gemma4:cloud(high)'] }];
-    let showCalls = 0;
-    vi.stubGlobal('fetch', async url => {
-      if (String(url).endsWith('/api/tags')) return Response.json({ models: [{ name: 'gemma4:31b' }] });
-      if (++showCalls === 1) return new Response(null, { status: 503 });
-      return Response.json({ model_info: { 'general.architecture': 'hosted', 'hosted.context_length': 131072 } });
+    const showCalls = [];
+    let gemmaAttempts = 0;
+    let releaseRetry;
+    const retry = new Promise(resolve => { releaseRetry = resolve; });
+    vi.stubGlobal('fetch', async (url, options) => {
+      if (String(url).endsWith('/api/tags')) return Response.json({ models: [
+        { name: 'gemma4:31b' },
+        { name: 'deepseek-v4-pro:0813', capabilities: ['completion'] },
+        { name: 'unfamiliar-vision' },
+        { name: 'embedding-only', capabilities: ['embedding'] },
+      ] });
+      const { model } = JSON.parse(options.body);
+      showCalls.push(model);
+      if (model === 'gemma4:31b') {
+        if (++gemmaAttempts === 1) return new Response(null, { status: 503 });
+        return retry;
+      }
+      return Response.json({});
     });
     try {
-      const contexts = async () => {
+      const list = async () => {
         const response = await getModels(new Request('http://localhost/v1/models'));
         expect(response.status).toBe(200);
         const { data } = await response.json();
-        return ['gemma-combo', 'ollama/gemma4:31b'].map(id => {
-          const row = data.find(model => model.id === id);
-          expect(row).toBeDefined();
-          return row.context_length;
-        });
+        expect(data.map(model => model.id)).toEqual([
+          'gemma-combo', 'ollama/gemma4:31b', 'ollama/deepseek-v4-pro:0813',
+        ]);
+        return data.map(model => model.context_length);
       };
-      expect(await contexts()).toEqual([undefined, undefined]);
-      expect(showCalls).toBe(1);
-      expect(await contexts()).toEqual([131072, 131072]);
-      expect(showCalls).toBe(2);
+      expect(await list()).toEqual([undefined, undefined, undefined]);
+      showCalls.length = 0;
+      const warm = [list(), list()];
+      const completed = vi.fn();
+      const completion = Promise.all(warm).then(completed);
+      try {
+        await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce(), { timeout: 500 });
+        expect(completed).toHaveBeenCalledWith([
+          [undefined, undefined, undefined], [undefined, undefined, undefined],
+        ]);
+        expect(showCalls).toEqual(['gemma4:31b']);
+      } finally {
+        releaseRetry(Response.json({ model_info: { 'general.architecture': 'hosted', 'hosted.context_length': 131072 } }));
+        await completion;
+      }
+      await vi.waitFor(async () => expect(await list()).toEqual([131072, 131072, undefined]));
+      expect(showCalls).toEqual(['gemma4:31b']);
     } finally {
       vi.unstubAllGlobals();
     }

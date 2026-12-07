@@ -5,6 +5,7 @@ import { parseSuffix, stripThinkingSuffix } from '../translator/concerns/thinkin
 const BASE = 'https://ollama.com';
 const TTL_MS = 5 * 60 * 1000;
 const TIMEOUT_MS = 10_000;
+const RETRY_DELAY_MS = 5_000;
 const CONCURRENCY = 4;
 const STATIC_MODELS = new Map(ollama.models.map(model => [model.id, model]));
 let cached = null;
@@ -36,18 +37,34 @@ export function ollamaCloudAccountModelId(id, accountPrefix) {
   return normalizeOllamaCloudModelId(override ? stripThinkingSuffix(model) : model);
 }
 
-export function clearOllamaCloudModelsCache() { cached = null; }
+export function clearOllamaCloudModelsCache() {
+  cached = null;
+  pending = null;
+}
 
 export async function resolveOllamaCloudModels(_connection = {}, options = {}) {
-  const snapshot = !options.forceRefresh && cached?.expiresAt > Date.now() ? cached : null;
-  if (snapshot && !snapshot.retry.length) return { models: snapshot.models };
-  if (pending) return pending;
-  pending = fetchOllamaCloudModels(options, snapshot);
-  try {
-    return await pending;
-  } finally {
-    pending = null;
+  const now = Date.now();
+  const snapshot = !options.forceRefresh && cached?.expiresAt > now ? cached : null;
+  if (snapshot) {
+    if (!pending && snapshot.retry.length && snapshot.retryAt <= now) {
+      void loadCatalog(options, snapshot).catch(() => {
+        if (cached === snapshot) cached = { ...snapshot, retryAt: Date.now() + RETRY_DELAY_MS };
+      });
+    }
+    return { models: snapshot.models };
   }
+  return pending || loadCatalog(options, null);
+}
+
+function loadCatalog(options, snapshot) {
+  const load = fetchOllamaCloudModels(options, snapshot).then(result => {
+    if (pending === load && result) cached = result;
+    return result ? { models: result.models } : null;
+  }).finally(() => {
+    if (pending === load) pending = null;
+  });
+  pending = load;
+  return load;
 }
 
 async function fetchOllamaCloudModels(options, snapshot) {
@@ -90,7 +107,10 @@ async function fetchOllamaCloudModels(options, snapshot) {
           detail = await request('/api/show', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: id }) });
         } catch { /* The tag remains usable without optional details. */ }
       }
-      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) retry.push(index);
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) {
+        retry.push(index);
+        if (snapshot) continue;
+      }
       const tagsTypes = new Set(Array.isArray(tag.capabilities) ? tag.capabilities : []);
       const detailTypes = new Set(Array.isArray(detail?.capabilities) ? detail.capabilities : []);
       const types = detailTypes.size ? detailTypes : tagsTypes;
@@ -111,6 +131,12 @@ async function fetchOllamaCloudModels(options, snapshot) {
     }
   }
   await Promise.all(Array.from({length: Math.min(CONCURRENCY, targets.length)}, worker));
-  cached = { models, tags: raw, retry, expiresAt: snapshot?.expiresAt ?? Date.now() + TTL_MS };
-  return { models };
+  const now = Date.now();
+  return {
+    models,
+    tags: raw,
+    retry,
+    expiresAt: snapshot?.expiresAt ?? now + TTL_MS,
+    retryAt: snapshot && retry.length ? now + RETRY_DELAY_MS : now,
+  };
 }
