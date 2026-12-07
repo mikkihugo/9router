@@ -281,6 +281,7 @@ const MODEL_TYPE_TO_KIND = {
   video: "video",
   decision: "systemone",
   systemone: "systemone",
+  webSearch: "webSearch",
   unknown: "unknown",
 };
 

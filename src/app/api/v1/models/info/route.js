@@ -58,7 +58,7 @@ async function lookup(fullId, requestedKind) {
     if (catalog) {
       const model = catalog.models.find(row => row.id === modelId);
       const kind = model?.kind === "decision" ? "systemone" : model?.kind;
-      if (!kind || kind === "embedding" || kind === "unknown") return null;
+      if (!kind || kind === "embedding" || kind === "unknown" || kind === "webSearch") return null;
       if (requestedKind && requestedKind !== kind && !(requestedKind === "llm" && kind === "imageToText")) return null;
       const info = buildInfo({ alias, providerId, model, kind, providerInfo });
       if (model.capabilities?.contextWindow) info.contextWindow = model.capabilities.contextWindow;

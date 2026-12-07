@@ -13,7 +13,7 @@ vi.mock('open-sse/services/ollamaCloudModels.js', async (importOriginal) => {
   };
 });
 import { GET as getProviderModels } from '@/app/api/providers/[id]/models/route.js';
-import { buildModelsList } from '@/app/api/v1/models/route.js';
+import { buildModelsList, GET as getModels } from '@/app/api/v1/models/route.js';
 import { GET as getModelInfo } from '@/app/api/v1/models/info/route.js';
 import { resolveOllamaCloudModels, clearOllamaCloudModelsCache } from 'open-sse/services/ollamaCloudModels.js';
 
@@ -130,6 +130,41 @@ describe('Ollama Cloud model listing', () => {
       expect(calls).toEqual([['https://ollama.com/api/tags','GET'],['https://ollama.com/api/show','POST']]);
     } finally { vi.unstubAllGlobals(); clearOllamaCloudModelsCache(); }
   });
+  it('keeps verified chat models when tags respond but show is unavailable', async () => {
+    state.real = true;
+    state.connection.providerSpecificData.enabledModels = [];
+    vi.stubGlobal('fetch', async url => {
+      if (String(url).endsWith('/api/tags')) return Response.json({ models: [
+        { name: 'gemma4:31b' },
+        { name: 'unfamiliar-vision' },
+        { name: 'gpt-oss:20b', capabilities: ['embedding'] },
+        { name: 'glm-5.3', capabilities: ['search'] },
+        { name: 'gpt-oss:120b', capabilities: ['completion', 'tools'] },
+      ] });
+      if (String(url).endsWith('/api/show')) return new Response(null, { status: 503 });
+      throw new Error('unexpected network request');
+    });
+    try {
+      const result = await getModels(new Request('http://localhost/v1/models'));
+      expect(result.status).toBe(200);
+      const { data } = await result.json();
+      expect(data.map(row => row.id)).toEqual(['ollama/gemma4:31b', 'ollama/gpt-oss:120b']);
+      expect(data[0].context_length).toBeUndefined();
+      expect(data[1].capabilities).toMatchObject({ tools: true });
+      const info = await getModelInfo(new Request('http://localhost/v1/models/info?id=ollama/gemma4:cloud'));
+      expect(info.status).toBe(200);
+      expect(await info.json()).toMatchObject({ id: 'ollama/gemma4:31b', kind: 'llm', name: 'Gemma4 31B' });
+      const picker = await getProviderModels(null, { params: Promise.resolve({ id: 'one' }) });
+      expect((await picker.json()).models.map(row => row.id)).toEqual(['gemma4:31b', 'gpt-oss:120b']);
+      const catalog = await resolveOllamaCloudModels();
+      expect(catalog.models.find(row => row.id === 'unfamiliar-vision')).toMatchObject({ kind: 'unknown', capabilities: {} });
+      expect(catalog.models.find(row => row.id === 'gpt-oss:20b').kind).toBe('embedding');
+      expect(catalog.models.find(row => row.id === 'glm-5.3').kind).toBe('webSearch');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('exposes dedicated Ollama Search in webSearch but not chat', async () => {
     state.connection = {id:'search',provider:'ollama-search',isActive:true};
     const search = await buildModelsList(['webSearch']);
