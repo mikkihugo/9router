@@ -227,6 +227,36 @@ describe('Ollama Cloud model listing', () => {
     }
   });
 
+  it('uses one catalog snapshot for the combo and direct model during immediate show recovery', async () => {
+    state.real = true;
+    state.connection.providerSpecificData.enabledModels = [];
+    state.combos = [{ name: 'gemma-combo', models: ['ollama/gemma4:cloud(high)'] }];
+    let showCalls = 0;
+    vi.stubGlobal('fetch', async url => {
+      if (String(url).endsWith('/api/tags')) return Response.json({ models: [{ name: 'gemma4:31b' }] });
+      if (++showCalls === 1) return new Response(null, { status: 503 });
+      return Response.json({ model_info: { 'general.architecture': 'hosted', 'hosted.context_length': 131072 } });
+    });
+    try {
+      const contexts = async () => {
+        const response = await getModels(new Request('http://localhost/v1/models'));
+        expect(response.status).toBe(200);
+        const { data } = await response.json();
+        return ['gemma-combo', 'ollama/gemma4:31b'].map(id => {
+          const row = data.find(model => model.id === id);
+          expect(row).toBeDefined();
+          return row.context_length;
+        });
+      };
+      expect(await contexts()).toEqual([undefined, undefined]);
+      expect(showCalls).toBe(1);
+      expect(await contexts()).toEqual([131072, 131072]);
+      expect(showCalls).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('exposes dedicated Ollama Search in webSearch but not chat', async () => {
     state.connection = {id:'search',provider:'ollama-search',isActive:true};
     const search = await buildModelsList(['webSearch']);

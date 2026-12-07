@@ -513,9 +513,14 @@ export async function buildModelsList(kindFilter, options = {}) {
   }
   const usesCloud = combos.some(combo => combo.models?.some(seat =>
     typeof seat === "string" && seat.includes("/") && cloudAliases.has(seat.split("/", 1)[0])));
+  // Both passes must use the same snapshot even if a later read could recover details.
+  let cloudCatalogSnapshot;
+  const getCloudCatalog = () => (
+    cloudCatalogSnapshot ??= resolveOllamaCloudModels(activeConnectionByProvider.get("ollama"))
+  );
   let cloudCatalog = new Map();
   if (usesCloud && !skipDynamicFetch) {
-    const catalog = await resolveOllamaCloudModels();
+    const catalog = await getCloudCatalog();
     cloudCatalog = new Map((catalog?.models || []).map(model => [model.id, model.capabilities]));
   }
   const resolveComboCaps = seat => comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByAlias);
@@ -655,7 +660,9 @@ export async function buildModelsList(kindFilter, options = {}) {
       const nativeModels = await subscriptionModels.get(providerId);
       if (liveResolver && (isOllamaCloud ? !skipDynamicFetch : !hasExplicitEnabledModels)) {
         try {
-          const live = providerId === "grok-cli" ? nativeModels : await liveResolver(conn);
+          const live = isOllamaCloud
+            ? await getCloudCatalog()
+            : providerId === "grok-cli" ? nativeModels : await liveResolver(conn);
           if (live?.models?.length) {
             if (!hasExplicitEnabledModels) rawModelIds = live.models.map((m) => m.id);
             liveThinkingById = new Map(live.models.filter((m) => m?.id && m.thinking).map((m) => [canonicalId(m.id), m.thinking]));
