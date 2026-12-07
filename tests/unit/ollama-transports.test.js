@@ -44,6 +44,18 @@ vi.mock("../../open-sse/executors/index.js", () => ({ getExecutor: () => ({ noAu
 vi.mock("../../open-sse/utils/requestLogger.js", () => ({ createRequestLogger: async () => ({ logClientRawRequest: vi.fn(), logRawRequest: vi.fn(), logTargetRequest: vi.fn(), logProviderResponse: vi.fn(), logConvertedResponse: vi.fn(), logError: vi.fn() }) }));
 vi.mock("@/lib/usageDb.js", () => ({ trackPendingRequest: vi.fn(), appendRequestLog: vi.fn(async () => {}), saveRequestDetail: vi.fn(async () => {}), saveRequestUsage: vi.fn(async () => {}) }));
 
+const { getProviderConnections } = vi.hoisted(() => ({ getProviderConnections: vi.fn() }));
+vi.mock("@/lib/localDb", () => ({
+  getProviderConnections,
+  getProviderConnectionById: async () => null,
+  getSettings: async () => ({}),
+  updateProviderConnection: vi.fn(),
+}));
+vi.mock("@/lib/network/connectionProxy", () => ({
+  resolveConnectionProxyConfig: async () => ({}),
+  pickProxyPoolId: vi.fn(),
+}));
+
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 
 describe("Ollama Cloud request routing", () => {
@@ -141,4 +153,40 @@ it("reports unsupported Ollama compact without opening an inference stream", asy
   });
   expect(result.response.status).toBe(501);
   expect(executeMock).not.toHaveBeenCalled();
+});
+
+
+it("routes picker thinking overrides through an allowlisted Cloud account", async () => {
+  getProviderConnections.mockResolvedValue([
+    { id: "denied", providerSpecificData: { enabledModels: ["glm-5.3"] } },
+    { id: "allowed", apiKey: "test-key", providerSpecificData: { enabledModels: ["gemma4:cloud", "gpt-oss:120b"] } },
+  ]);
+  const { POST } = await import("../../src/app/api/v1/chat/completions/route.js");
+  const chat = model => POST(new Request("http://localhost/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }], stream: true }),
+  }));
+  executeMock.mockReset();
+  expect((await chat("ollama/gemma4:cloud(unknown)")).status).toBe(404);
+  expect((await chat("ollama/gemma4:4b(high)")).status).toBe(404);
+  expect(executeMock).not.toHaveBeenCalled();
+
+  executeMock.mockImplementation(async () => ({
+    response: new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } }),
+    url: "https://ollama.com/v1/chat/completions",
+    headers: {},
+  }));
+  const gemma = await chat("ollama/gemma4:cloud(high)");
+  expect(gemma.status).toBe(200);
+  await gemma.text();
+  const gpt = await chat("ollama/gpt-oss:120b(high)");
+  expect(gpt.status).toBe(200);
+  await gpt.text();
+  expect(executeMock.mock.calls.map(([call]) => call.credentials.connectionId)).toEqual(["allowed", "allowed"]);
+  expect(executeMock.mock.calls[0][0].model).toBe("gemma4:31b(high)");
+  expect(executeMock.mock.calls[0][0].body.model).toBe("gemma4:31b");
+  expect(executeMock.mock.calls[1][0].body).toMatchObject({
+    model: "gpt-oss:120b",
+    reasoning_effort: "high",
+  });
 });

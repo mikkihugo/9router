@@ -48,14 +48,15 @@ async function lookup(fullId, requestedKind) {
   if (!fullId || !fullId.includes("/")) return null;
   const slash = fullId.indexOf("/");
   const alias = fullId.slice(0, slash);
-  const modelId = fullId.slice(slash + 1);
   const providerId = ALIAS_TO_ID[alias] || alias;
+  const requestedModelId = fullId.slice(slash + 1);
+  const modelId = providerId === "ollama" ? normalizeOllamaCloudModelId(requestedModelId) : requestedModelId;
   const providerInfo = AI_PROVIDERS[providerId];
 
-  if (providerId === "ollama" && modelId !== "fetch") {
+  if (providerId === "ollama" && requestedModelId !== "fetch") {
     const catalog = await resolveOllamaCloudModels();
     if (catalog) {
-      const model = catalog.models.find(row => row.id === normalizeOllamaCloudModelId(modelId));
+      const model = catalog.models.find(row => row.id === modelId);
       const kind = model?.kind === "decision" ? "systemone" : model?.kind;
       if (!kind || kind === "embedding" || kind === "unknown") return null;
       if (requestedKind && requestedKind !== kind && !(requestedKind === "llm" && kind === "imageToText")) return null;
@@ -77,13 +78,13 @@ async function lookup(fullId, requestedKind) {
   }
 
   // Web search/fetch — virtual model id "search" / "fetch"
-  if (modelId === "search" && providerInfo?.searchConfig) {
+  if (requestedModelId === "search" && providerInfo?.searchConfig) {
     return buildInfo({
       alias, providerId, kind: "webSearch", providerInfo,
       model: { id: "search", name: `${providerInfo.name} Search`, params: ["query", "max_results", "country", "language", "time_range", "domain_filter", "search_type"] },
     });
   }
-  if (modelId === "fetch" && providerInfo?.fetchConfig) {
+  if (requestedModelId === "fetch" && providerInfo?.fetchConfig) {
     return buildInfo({
       alias, providerId, kind: "webFetch", providerInfo,
       model: { id: "fetch", name: `${providerInfo.name} Fetch`, params: ["url", "format", "max_characters"] },

@@ -60,6 +60,26 @@ describe('Ollama Cloud model listing', () => {
       thinking: { values: ['low','high'], default: 'high' },
     });
   });
+  it('resolves known Cloud aliases through static model info when tags are down', async () => {
+    state.real = true;
+    const fetchCatalog = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchCatalog);
+    const lookup = (model) => getModelInfo(new Request(`http://localhost/v1/models/info?id=ollama/${model}`));
+    try {
+      const canonical = await lookup('gemma4:31b');
+      const alias = await lookup('gemma4:cloud');
+      const missing = await lookup('deepseek-v4-pro');
+      const dated = await lookup('deepseek-v4-pro:0813');
+      expect(canonical.status).toBe(200);
+      expect(dated.status).toBe(200);
+      expect(missing.status).toBe(404);
+      expect(fetchCatalog.mock.calls.map(([url]) => url)).toEqual(Array(4).fill('https://ollama.com/api/tags'));
+      expect(alias.status).toBe(200);
+      expect(await alias.json()).toEqual(await canonical.json());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('normalizes disabled model IDs', async () => {
     state.disabled = { ollama: ['foo:cloud'] };
     expect((await buildModelsList(['llm'])).some(m => m.id === 'ollama/foo')).toBe(false);
