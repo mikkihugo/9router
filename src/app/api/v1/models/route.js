@@ -62,7 +62,16 @@ const ALIAS_TO_PROVIDER_ID = {
   ...ALIAS_TO_ID,
 };
 
-function comboSeatCapabilities(seat, cloudCatalog, cloudAliases) {
+function resolveSubscriptionMetadata(providerId, modelId, metadataById) {
+  const extended = providerId === "codex" && modelId.endsWith("[1m]");
+  const upstreamId = extended ? getModelUpstreamId(PROVIDER_ID_TO_ALIAS[providerId], modelId) : modelId;
+  const native = withSubscriptionFallback(providerId, upstreamId, metadataById?.get(upstreamId));
+  if (!extended) return native;
+  if (!native?.maxContextWindow) return null;
+  return { ...native, capabilities: { ...native.capabilities, contextWindow: native.maxContextWindow } };
+}
+
+function comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByAlias) {
   const slash = seat.indexOf("/");
   if (slash <= 0) return null;
   const alias = seat.slice(0, slash);
@@ -74,7 +83,15 @@ function comboSeatCapabilities(seat, cloudCatalog, cloudAliases) {
     const caps = cloudCatalog.get(normalizeOllamaCloudModelId(model));
     return { ...caps, contextWindow: caps?.contextWindow, maxOutput: caps?.maxOutput };
   }
-  return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, model);
+  const subscription = subscriptionByAlias.get(alias);
+  const providerId = subscription?.providerId || ALIAS_TO_PROVIDER_ID[alias] || alias;
+  const native = resolveSubscriptionMetadata(providerId, model, subscription?.metadataById);
+  return {
+    ...getCapabilitiesForModel(providerId, model),
+    ...native?.capabilities,
+    maxContextWindow: native?.maxContextWindow,
+    contextWindows: native?.contextWindows,
+  };
 }
 
 // Per-provider live model resolvers. Each receives a connection record and
@@ -364,43 +381,37 @@ function comboMatchesKinds(combo, kindFilter) {
 // whole chain.
 function comboSeatLimits(combo, combosByName, resolveCaps, visiting = new Set()) {
   const name = typeof combo?.name === "string" ? combo.name : null;
-  if (name) {
-    if (visiting.has(name)) return { contextWindow: undefined, maxOutput: undefined };
-    visiting.add(name);
-  }
-
-  let contextWindow = Infinity;
-  let maxOutput = Infinity;
-  let unknownContext = false;
-  let unknownOutput = false;
+  if (name && visiting.has(name)) return {};
+  if (name) visiting.add(name);
+  const limits = [];
   try {
     for (const seat of Array.isArray(combo?.models) ? combo.models : []) {
       if (typeof seat !== "string") continue;
-      const slash = seat.indexOf("/");
-      if (slash <= 0) {
-        const nested = combosByName.get(seat);
-        if (nested) {
-          const nestedLimits = comboSeatLimits(nested, combosByName, resolveCaps, visiting);
-          if (Number.isFinite(nestedLimits.contextWindow)) contextWindow = Math.min(contextWindow, nestedLimits.contextWindow);
-          if (Number.isFinite(nestedLimits.maxOutput)) maxOutput = Math.min(maxOutput, nestedLimits.maxOutput);
-          else unknownOutput = true;
-          if (!Number.isFinite(nestedLimits.contextWindow)) unknownContext = true;
-          continue;
-        }
-      }
-      const caps = resolveCaps(seat) || getCapabilitiesForModel(null, seat);
-      if (Number.isFinite(caps?.contextWindow)) contextWindow = Math.min(contextWindow, caps.contextWindow);
-      if (Number.isFinite(caps?.maxOutput)) maxOutput = Math.min(maxOutput, caps.maxOutput);
-      else unknownOutput = true;
-      if (!Number.isFinite(caps?.contextWindow)) unknownContext = true;
+      const nested = !seat.includes("/") && combosByName.get(seat);
+      limits.push(nested
+        ? comboSeatLimits(nested, combosByName, resolveCaps, visiting)
+        : resolveCaps(seat) || getCapabilitiesForModel(null, seat));
     }
   } finally {
     if (name) visiting.delete(name);
   }
+  if (limits.length <= 1) return limits[0] || {};
 
+  const knownMin = (values) => values.every(Number.isFinite) ? Math.min(...values) : undefined;
+  const contextWindow = knownMin(limits.map(seat => seat.contextWindow));
+  const maxOutput = knownMin(limits.map(seat => seat.maxOutput));
+  const hasSelectableWindow = limits.some(seat => seat.maxContextWindow || seat.contextWindows?.length);
+  const maxContextWindow = hasSelectableWindow ? knownMin(limits.map(seat =>
+    seat.maxContextWindow ?? (seat.contextWindows?.length ? Math.max(...seat.contextWindows) : seat.contextWindow)
+  )) : undefined;
+  const commonWindows = limits[0].contextWindows?.filter(window =>
+    limits.every(seat => seat.contextWindows?.includes(window))
+  );
   return {
-    contextWindow: !unknownContext && Number.isFinite(contextWindow) ? contextWindow : undefined,
-    maxOutput: !unknownOutput && Number.isFinite(maxOutput) ? maxOutput : undefined,
+    contextWindow,
+    maxOutput,
+    maxContextWindow,
+    contextWindows: commonWindows?.length ? commonWindows : undefined,
   };
 }
 
@@ -475,6 +486,17 @@ export async function buildModelsList(kindFilter, options = {}) {
   const subscriptionModels = kindFilter.includes(LLM_KIND) && !skipDynamicFetch
     ? new Map(["codex", "grok-cli"].map((id) => [id, loadSubscriptionModels(id, activeConnectionByProvider.get(id))]))
     : new Map();
+  const subscriptionByProvider = new Map();
+  const subscriptionByAlias = new Map();
+  await Promise.all(["codex", "grok-cli"].map(async providerId => {
+    const catalog = await subscriptionModels.get(providerId);
+    const metadataById = new Map((catalog?.models || []).map(model => [model.id, getSubscriptionModelMetadata(model)]));
+    subscriptionByProvider.set(providerId, metadataById);
+    const prefix = activeConnectionByProvider.get(providerId)?.providerSpecificData?.prefix?.trim();
+    for (const alias of [providerId, PROVIDER_ID_TO_ALIAS[providerId], getProviderAlias(providerId), prefix]) {
+      if (alias) subscriptionByAlias.set(alias, { providerId, metadataById });
+    }
+  }));
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
   );
@@ -495,7 +517,7 @@ export async function buildModelsList(kindFilter, options = {}) {
     const catalog = await resolveOllamaCloudModels();
     cloudCatalog = new Map((catalog?.models || []).map(model => [model.id, model.capabilities]));
   }
-  const resolveComboCaps = seat => comboSeatCapabilities(seat, cloudCatalog, cloudAliases);
+  const resolveComboCaps = seat => comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByAlias);
 
   // Combos first (filtered by kind). Web combos expose `kind` so AI knows search vs fetch.
   for (const combo of combos) {
@@ -514,7 +536,9 @@ export async function buildModelsList(kindFilter, options = {}) {
       // its smallest. Combo entries were the only models on this endpoint that
       // published no limits at all, which leaves a client to guess from the name —
       // and it guesses high (see the snake_case note on the per-provider path).
-      const { contextWindow, maxOutput } = comboSeatLimits(combo, combosByName, resolveComboCaps);
+      const { contextWindow, maxOutput, maxContextWindow, contextWindows } = comboSeatLimits(combo, combosByName, resolveComboCaps);
+      if (maxContextWindow) entry.max_context_length = maxContextWindow;
+      if (contextWindows) entry.context_windows = contextWindows;
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
       if (comboCaps) entry.capabilities = { ...comboCaps, contextWindow, maxOutput };
@@ -537,7 +561,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         if (disabled || isDisabled(alias, modelId) || isDisabled(providerId, modelId)) continue;
         if (isOllamaCloud && listedIds.has(modelId)) continue;
         if (isOllamaCloud) listedIds.add(modelId);
-        const native = withSubscriptionFallback(providerId, modelId);
+        const native = resolveSubscriptionMetadata(providerId, modelId);
         models.push({
           id: `${alias}/${modelId}`,
           object: "model",
@@ -607,7 +631,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       );
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
-      const subscriptionMetadataById = new Map();
+      const subscriptionMetadataById = subscriptionByProvider.get(providerId);
       let liveThinkingById = new Map();
 
       let rawModelIds = hasExplicitEnabledModels
@@ -629,9 +653,6 @@ export async function buildModelsList(kindFilter, options = {}) {
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
       const nativeModels = await subscriptionModels.get(providerId);
-      for (const model of nativeModels?.models || []) {
-        subscriptionMetadataById.set(model.id, getSubscriptionModelMetadata(model));
-      }
       if (liveResolver && (isOllamaCloud ? !skipDynamicFetch : !hasExplicitEnabledModels)) {
         try {
           const live = providerId === "grok-cli" ? nativeModels : await liveResolver(conn);
@@ -719,16 +740,10 @@ export async function buildModelsList(kindFilter, options = {}) {
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const codexExtended = providerId === "codex" && modelId.endsWith("[1m]");
-        const upstreamId = codexExtended ? getModelUpstreamId(staticAlias, modelId) : modelId;
         const native = kind === LLM_KIND
-          ? withSubscriptionFallback(providerId, upstreamId, subscriptionMetadataById.get(upstreamId))
+          ? resolveSubscriptionMetadata(providerId, modelId, subscriptionMetadataById)
           : null;
-        // The Codex extended alias is deliberately advertised with the selectable
-        // ceiling, while the base model uses the endpoint's default.
-        const nativeCaps = codexExtended
-          ? native?.maxContextWindow && { ...native.capabilities, contextWindow: native.maxContextWindow }
-          : native?.capabilities;
+        const nativeCaps = native?.capabilities;
         const caps = nativeCaps
           ? { ...getCapabilitiesForModel(providerId, modelId, catalogProvider), ...liveCaps, ...nativeCaps }
           : liveCaps || serviceCaps || (kind === LLM_KIND && !isOllamaCloud ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);

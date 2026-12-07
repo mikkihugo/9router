@@ -8,14 +8,16 @@ const fx = vi.hoisted(() => ({
     { id: "c1", name: "Main", models: ["openai/model-a", "openai/model-b"] },
   ],
   keys: {},
+  comboStrategies: {},
 }));
 const mocks = vi.hoisted(() => ({
   getProviderCredentials: vi.fn(),
   handleChatCore: vi.fn(),
+  markAccountUnavailable: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({
-  getSettings: async () => ({ requireApiKey: false, comboStrategy: "fallback" }),
+  getSettings: async () => ({ requireApiKey: false, comboStrategy: "fallback", comboStrategies: fx.comboStrategies }),
   getModelAliases: async () => ({}),
   getComboByName: async (name) => fx.combos.find((c) => c.name === name) || null,
   getProviderNodes: async () => [],
@@ -30,7 +32,7 @@ vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => f
 vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: vi.fn() }));
 vi.mock("@/sse/services/auth.js", () => ({
   getProviderCredentials: mocks.getProviderCredentials,
-  markAccountUnavailable: vi.fn(async () => ({ shouldFallback: false })),
+  markAccountUnavailable: mocks.markAccountUnavailable,
   clearAccountError: vi.fn(),
   extractApiKey: (request) => {
     const a = request.headers.get("Authorization");
@@ -74,6 +76,7 @@ const post = (path, body, k, extra = {}) => new Request(`http://localhost${path}
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.markAccountUnavailable.mockResolvedValue({ shouldFallback: false });
   fx.keys = {
     "sk-open": { id: "o", name: "open", isActive: true, access: { restricted: false, allow: [] } },
     "sk-combo": { id: "c", name: "combo", isActive: true, access: { restricted: true, allow: ["Main"] } },
@@ -231,4 +234,69 @@ describe("/v1/models routes filter by key", () => {
     expect((await kind("sk-open", one.split("/"))).status).toBe(200);
     expect((await kind("sk-empty", one.split("/"))).status).toBe(404);
   });
+});
+
+it.each(["ollama/gpt-oss:120b", "OllamaNested", "OllamaFusion"])("keeps a healthy account usable after compact for %s", async (target) => {
+  const combos = fx.combos;
+  fx.combos = [
+    { name: "OllamaNested", models: ["OllamaOnly"] },
+    { name: "OllamaOnly", models: ["ollama/gpt-oss:120b"] },
+    { name: "OllamaFusion", models: ["OllamaOnly", "ollama/gpt-oss:120b"] },
+  ];
+  fx.comboStrategies = { OllamaFusion: { fallbackStrategy: "fusion" } };
+  try {
+    let locked = false;
+    mocks.getProviderCredentials.mockImplementation(async () => locked ? null : { connectionId: "healthy" });
+    mocks.markAccountUnavailable.mockImplementation(async () => {
+      locked = true;
+      return { shouldFallback: true };
+    });
+    mocks.handleChatCore.mockImplementation(async ({ body }) => {
+      if (body._compact) {
+        return {
+          success: false,
+          status: 501,
+          error: "Ollama Cloud does not support native Responses compaction",
+          response: Response.json({ error: { message: "unsupported" } }, { status: 501 }),
+        };
+      }
+      return { success: true, response: Response.json({ output: [{ text: "ok" }] }) };
+    });
+
+    const compact = await import("../../src/app/api/v1/responses/compact/route.js");
+    const chatRoute = await import("../../src/app/api/v1/chat/completions/route.js");
+    const responses = await import("../../src/app/api/v1/responses/route.js");
+    const rejected = await compact.POST(post("/v1/responses/compact", { model: target, input: "history" }));
+    const lookupCount = mocks.getProviderCredentials.mock.calls.length;
+    expect((await chatRoute.POST(post("/v1/chat/completions", {
+      model: "ollama/gpt-oss:120b", messages: [{ role: "user", content: "hi" }],
+    }))).status).toBe(200);
+    expect((await responses.POST(post("/v1/responses", {
+      model: "ollama/gpt-oss:120b", input: "hi",
+    }))).status).toBe(200);
+    expect(rejected.status).toBe(501);
+    expect(lookupCount).toBe(0);
+    expect(mocks.markAccountUnavailable).not.toHaveBeenCalled();
+  } finally {
+    fx.combos = combos;
+    fx.comboStrategies = {};
+  }
+});
+
+it("falls through an unsupported compact seat without selecting an Ollama account", async () => {
+  const combos = fx.combos;
+  fx.combos = [{ name: "CompactCombo", models: ["ollama/gpt-oss:120b", "codex/gpt-reserve"] }];
+  try {
+    mocks.getProviderCredentials.mockResolvedValue({ connectionId: "healthy" });
+    mocks.handleChatCore.mockResolvedValue({ success: true, response: Response.json({ output: [] }) });
+    const compact = await import("../../src/app/api/v1/responses/compact/route.js");
+    const result = await compact.POST(post("/v1/responses/compact", { model: "CompactCombo", input: "history" }));
+    expect(result.status).toBe(200);
+    expect(mocks.getProviderCredentials.mock.calls.map(([provider]) => provider)).toEqual(["codex"]);
+    expect(mocks.handleChatCore).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.objectContaining({ input: "history", _compact: true }),
+    }));
+  } finally {
+    fx.combos = combos;
+  }
 });
