@@ -185,7 +185,7 @@ async function _ensureCloudflared() {
 
 let cloudflaredProcess = null;
 let unexpectedExitHandler = null;
-let intentionalKill = false; // suppress unexpected-exit callback during deliberate kill
+const intentionalKills = new WeakSet(); // track deliberate stops by child process
 
 /** Register a callback to be called when cloudflared exits unexpectedly after connecting */
 export function setUnexpectedExitHandler(handler) {
@@ -262,7 +262,7 @@ export async function spawnCloudflared(tunnelToken) {
         return;
       }
       // Watchdog (initializeApp) handles recovery — no auto-reconnect here
-      if (intentionalKill) { intentionalKill = false; return; }
+      if (intentionalKills.delete(child)) return;
       if (wasConnected && unexpectedExitHandler) unexpectedExitHandler();
     });
   });
@@ -375,8 +375,7 @@ export async function spawnQuickTunnel(localPort, onUrlUpdate) {
       if (cloudflaredProcess === child) cloudflaredProcess = null;
       clearPid(child.pid);
       // Deliberate kill (restart/disable) — exit silently, no error noise
-      if (intentionalKill) {
-        intentionalKill = false;
+      if (intentionalKills.delete(child)) {
         clearTimeout(timeout);
         cleanup();
         if (!resolved) { resolved = true; reject(new Error("cloudflared killed")); }
@@ -418,8 +417,8 @@ function killCloudflaredByPort(port) {
 }
 
 export function killCloudflared(localPort) {
-  intentionalKill = true;
   if (cloudflaredProcess) {
+    intentionalKills.add(cloudflaredProcess);
     try {
       cloudflaredProcess.kill();
     } catch (e) { /* ignore */ }
