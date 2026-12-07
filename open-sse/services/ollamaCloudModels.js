@@ -1,4 +1,5 @@
 import ollama from '../providers/registry/ollama.js';
+import { parseSuffix, stripThinkingSuffix } from '../translator/concerns/thinkingUnified.js';
 
 // The public Cloud catalog is shared across connections; do not cache credentials.
 const BASE = 'https://ollama.com';
@@ -27,12 +28,21 @@ export function normalizeOllamaCloudModelId(id) {
   return id;
 }
 
+export function ollamaCloudAccountModelId(id, accountPrefix) {
+  if (typeof id !== 'string') return id;
+  const prefix = ['ollama', accountPrefix].find(alias => alias && id.startsWith(`${alias}/`));
+  const model = prefix ? id.slice(prefix.length + 1) : id;
+  const { override } = parseSuffix(model);
+  return normalizeOllamaCloudModelId(override ? stripThinkingSuffix(model) : model);
+}
+
 export function clearOllamaCloudModelsCache() { cached = null; }
 
 export async function resolveOllamaCloudModels(_connection = {}, options = {}) {
-  if (!options.forceRefresh && cached?.expiresAt > Date.now()) return { models: cached.models };
+  const snapshot = !options.forceRefresh && cached?.expiresAt > Date.now() ? cached : null;
+  if (snapshot && !snapshot.retry.length) return { models: snapshot.models };
   if (pending) return pending;
-  pending = fetchOllamaCloudModels(options);
+  pending = fetchOllamaCloudModels(options, snapshot);
   try {
     return await pending;
   } finally {
@@ -40,7 +50,7 @@ export async function resolveOllamaCloudModels(_connection = {}, options = {}) {
   }
 }
 
-async function fetchOllamaCloudModels(options) {
+async function fetchOllamaCloudModels(options, snapshot) {
   const fetcher = options.fetch || fetch;
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   const request = async (path, init = {}) => {
@@ -50,29 +60,37 @@ async function fetchOllamaCloudModels(options) {
     if (!response.ok) throw new Error(`Ollama Cloud catalog HTTP ${response.status}`);
     return response.json();
   };
-  let tags;
-  try { tags = await request('/api/tags'); } catch { return null; }
-  if (!Array.isArray(tags?.models)) return null;
-  const seen = new Set();
-  const raw = tags.models.filter(m => {
-    const id = normalizeOllamaCloudModelId(m?.name || m?.model);
-    if (typeof id !== 'string' || !id.trim() || seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
-  const models = new Array(raw.length);
+  let raw = snapshot?.tags;
+  if (!raw) {
+    let tags;
+    try { tags = await request('/api/tags'); } catch { return null; }
+    if (!Array.isArray(tags?.models)) return null;
+    const seen = new Set();
+    raw = tags.models.filter(m => {
+      const id = normalizeOllamaCloudModelId(m?.name || m?.model);
+      if (typeof id !== 'string' || !id.trim() || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }
+  if (!raw.length) return null;
+  const models = snapshot ? [...snapshot.models] : new Array(raw.length);
+  // Keep the successful rows and retry only incomplete details while tags are fresh.
+  const targets = snapshot?.retry || raw.map((_, index) => index);
+  const retry = [];
   let next = 0;
   async function worker() {
-    while (next < raw.length) {
-      const index = next++;
+    while (next < targets.length) {
+      const index = targets[next++];
       const tag = raw[index];
       const id = normalizeOllamaCloudModelId(tag.name || tag.model);
-      let detail = {};
+      let detail;
       if (!signal.aborted) {
         try {
           detail = await request('/api/show', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: id }) });
         } catch { /* The tag remains usable without optional details. */ }
       }
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) retry.push(index);
       const tagsTypes = new Set(Array.isArray(tag.capabilities) ? tag.capabilities : []);
       const detailTypes = new Set(Array.isArray(detail?.capabilities) ? detail.capabilities : []);
       const types = detailTypes.size ? detailTypes : tagsTypes;
@@ -92,8 +110,7 @@ async function fetchOllamaCloudModels(options) {
       models[index] = { id, name: fallback?.name || id, kind, capabilities: caps, ...(validThinking ? {thinking: validThinking} : {}), ...(caps.contextWindow ? {contextLength: caps.contextWindow} : {}), isVL: !!caps.vision, isReasoning: !!caps.reasoning };
     }
   }
-  await Promise.all(Array.from({length: Math.min(CONCURRENCY, raw.length)}, worker));
-  if (!models.length) return null;
-  cached = { models, expiresAt: Date.now() + TTL_MS };
+  await Promise.all(Array.from({length: Math.min(CONCURRENCY, targets.length)}, worker));
+  cached = { models, tags: raw, retry, expiresAt: snapshot?.expiresAt ?? Date.now() + TTL_MS };
   return { models };
 }

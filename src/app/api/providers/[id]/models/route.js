@@ -3,7 +3,7 @@ import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
-import { resolveOllamaCloudModels, normalizeOllamaCloudModelId } from "open-sse/services/ollamaCloudModels.js";
+import { resolveOllamaCloudModels, ollamaCloudAccountModelId } from "open-sse/services/ollamaCloudModels.js";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
@@ -384,17 +384,12 @@ const PROVIDER_MODELS_CONFIG = {
   ollama: { customResolver: async (connection) => {
     const result = await resolveOllamaCloudModels(connection);
     if (!result) return { error: "Ollama Cloud catalog unavailable", status: 502 };
-    const enabled = connection.providerSpecificData?.enabledModels;
-    const aliases = ["ollama", connection.providerSpecificData?.prefix].filter(Boolean);
-    const canonical = (id) => {
-      if (typeof id !== "string") return null;
-      const alias = aliases.find(prefix => id.startsWith(`${prefix}/`));
-      return normalizeOllamaCloudModelId(alias ? id.slice(alias.length + 1) : id);
-    };
-    const allow = Array.isArray(enabled) && enabled.length ? new Set(enabled.map(canonical)) : null;
+    const { enabledModels, prefix } = connection.providerSpecificData || {};
+    const allow = Array.isArray(enabledModels) && enabledModels.length
+      ? new Set(enabledModels.map(id => ollamaCloudAccountModelId(id, prefix))) : null;
     const pickerKinds = { llm: "llm", imageToText: "llm", decision: "systemone" };
     const models = result.models
-      .filter(model => pickerKinds[model.kind] && (!allow || allow.has(model.id)))
+      .filter(model => pickerKinds[model.kind] && (!allow || allow.has(ollamaCloudAccountModelId(model.id))))
       .map((model) => {
         const levels = model.thinking?.values.filter(level => typeof level === "string");
         return {

@@ -13,7 +13,7 @@ import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyA
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
-import { resolveOllamaCloudModels, normalizeOllamaCloudModelId } from "open-sse/services/ollamaCloudModels.js";
+import { resolveOllamaCloudModels, normalizeOllamaCloudModelId, ollamaCloudAccountModelId } from "open-sse/services/ollamaCloudModels.js";
 import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels, resolveClineModels } from "open-sse/services/clinepassModels.js";
 import { resolveCodexModels } from "open-sse/services/codexModels.js";
@@ -638,9 +638,8 @@ export async function buildModelsList(kindFilter, options = {}) {
       let rawModelIds = hasExplicitEnabledModels
         ? Array.from(
             new Set(
-              enabledModels.filter(
-                (modelId) => typeof modelId === "string" && modelId.trim() !== "",
-              ),
+              enabledModels.filter(modelId => typeof modelId === "string" && modelId.trim() !== "")
+                .map(modelId => isOllamaCloud ? ollamaCloudAccountModelId(modelId, outputAlias) : modelId),
             ),
           )
         : providerModels.map((model) => model.id);

@@ -3,8 +3,7 @@ import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/con
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
-import { normalizeOllamaCloudModelId } from "open-sse/services/ollamaCloudModels.js";
-import { parseSuffix, stripThinkingSuffix } from "open-sse/translator/concerns/thinkingUnified.js";
+import { ollamaCloudAccountModelId } from "open-sse/services/ollamaCloudModels.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
@@ -14,11 +13,6 @@ import * as log from "../utils/logger.js";
 let selectionMutex = Promise.resolve();
 
 const GITHUB_MONTHLY_USAGE_LIMIT = "you've reached your additional usage limit for your plan";
-
-function ollamaCloudAccountModelId(model) {
-  const { override } = parseSuffix(model);
-  return normalizeOllamaCloudModelId(override ? stripThinkingSuffix(model) : model);
-}
 
 function githubMonthlyResetMs(status, errorText, provider) {
   if (resolveProviderId(provider) !== "github" || Number(status) !== 402) return null;
@@ -99,11 +93,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       connections = connections.filter(({ providerSpecificData }) => {
         const { enabledModels, prefix } = providerSpecificData || {};
         if (!Array.isArray(enabledModels) || !enabledModels.length) return true;
-        return enabledModels.some((id) => {
-          if (typeof id !== "string") return false;
-          const alias = ["ollama", prefix].find(alias => alias && id.startsWith(`${alias}/`));
-          return ollamaCloudAccountModelId(alias ? id.slice(alias.length + 1) : id) === canonicalModel;
-        });
+        return enabledModels.some(id => ollamaCloudAccountModelId(id, prefix) === canonicalModel);
       });
     }
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);

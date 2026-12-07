@@ -1,4 +1,4 @@
-import { normalizeOllamaCloudModelId } from "open-sse/services/ollamaCloudModels.js";
+import { normalizeOllamaCloudModelId, ollamaCloudAccountModelId } from "open-sse/services/ollamaCloudModels.js";
 import { applyQoderModelNames } from "@/shared/utils/providerCustomModels";
 // Model-set resolution for dashboard callers that need "the models a user can
 // currently route to". The rules mirror ModelSelectModal's picker memo (kept in
@@ -374,21 +374,18 @@ export function buildModelGroups({
     const providerConns = filteredActiveProviders.filter((p) => p.provider === providerId);
     const explicitEnabled = [];
     for (const conn of providerConns) {
-      if (Array.isArray(conn.providerSpecificData?.enabledModels) && conn.providerSpecificData.enabledModels.length > 0) {
-        explicitEnabled.push(...conn.providerSpecificData.enabledModels);
+      const { enabledModels, prefix } = conn.providerSpecificData || {};
+      if (Array.isArray(enabledModels) && enabledModels.length > 0) {
+        explicitEnabled.push(...(providerId === "ollama"
+          ? enabledModels.map(id => ollamaCloudAccountModelId(id, prefix)) : enabledModels));
       }
     }
     if (explicitEnabled.length > 0) {
       const enabledSet = new Set(explicitEnabled);
-      if (providerId === "ollama") {
-        for (const id of explicitEnabled) {
-          if (typeof id !== "string") continue;
-          const prefix = id.startsWith("ollama/") ? "ollama/" : "";
-          enabledSet.add(prefix + normalizeOllamaCloudModelId(id.slice(prefix.length)));
-        }
-      }
       const alias = group.alias || getProviderAlias(providerId) || providerId;
-      group.models = group.models.filter((m) =>
+      group.models = providerId === "ollama"
+        ? group.models.filter(m => enabledSet.has(ollamaCloudAccountModelId(m.id)))
+        : group.models.filter(m =>
         enabledSet.has(m.id) ||
         enabledSet.has(m.value) ||
         enabledSet.has(`${alias}/${m.id}`) ||
