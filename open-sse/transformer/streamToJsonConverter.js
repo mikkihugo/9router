@@ -20,17 +20,25 @@ function readUsage(state, usage) {
 
 const itemId = (item) => item?.id || item?.call_id;
 // Ids decide when both have one; some backends send none, then the slot's type does.
-const isSameItem = (held, item) => (itemId(held) && itemId(item) ? itemId(held) === itemId(item) : held?.type === item?.type);
+const isSameItem = (held, item) => !!held
+  && (itemId(held) && itemId(item) ? itemId(held) === itemId(item) : held.type === item?.type);
+// How much of the turn a copy of an item holds.
+const payloadSize = (item) =>
+  JSON.stringify([item?.content ?? "", item?.summary ?? "", item?.arguments ?? "", item?.input ?? ""]).length;
 
-// A cut-off turn may carry a partial item only on the terminal event, beside
-// items that already arrived as output_item.done.
+// A cut-off turn may carry a partial item only on the terminal event, or a
+// fuller copy of one that already arrived as output_item.done.
 function mergeTerminalOutput(items, output) {
   output.forEach((item, index) => {
     const id = itemId(item);
-    if (id && [...items.values()].some((held) => itemId(held) === id)) return;
-    const held = items.get(index);
-    if (held && isSameItem(held, item)) return;
-    items.set(held ? Math.max(...items.keys()) + 1 : index, item);
+    const sameId = id ? [...items].find(([, held]) => itemId(held) === id) : undefined;
+    const slot = sameId ? sameId[0] : isSameItem(items.get(index), item) ? index : undefined;
+    if (slot === undefined) {
+      items.set(items.has(index) ? Math.max(...items.keys()) + 1 : index, item);
+      return;
+    }
+    const held = items.get(slot);
+    if (payloadSize(item) > payloadSize(held)) items.set(slot, { ...held, ...item });
   });
 }
 

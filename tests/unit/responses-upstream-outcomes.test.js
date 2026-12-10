@@ -212,3 +212,32 @@ describe("translator failure chunk (also used by the GitHub and Zed executors)",
     expect({ choices: chunk?.choices, message: chunk?.error?.message }).toEqual({ choices: undefined, message });
   });
 });
+
+describe("same item on done and on the terminal event", () => {
+  const message = (text, id = "msg_1") => ({ type: "message", id, role: "assistant", content: [{ type: "output_text", text }] });
+  const call = (args) => ({ type: "function_call", id: "fc_1", call_id: "call_1", name: "weather", arguments: args });
+  const turn = (doneItem, terminalItem) => [
+    ...done([doneItem]),
+    ["response.incomplete", { response: response({ status: "incomplete", output: [terminalItem] }) }],
+  ];
+  const output = async (doneItem, terminalItem) =>
+    (await toJson(turn(doneItem, terminalItem), FORMATS.OPENAI_RESPONSES)).body.output;
+
+  it.each([
+    ["a message", message("par"), message("partial and more")],
+    ["a message without ids", message("par", ""), message("partial and more", "")],
+    ["a tool call", call("{}"), call('{"city":"Oslo"}')],
+  ])("test_%s_when_the_terminal_copy_is_fuller_keeps_that_one", async (_kind, early, late) => {
+    expect(await output(early, late)).toEqual([late]);
+  });
+
+  it("test_item_when_the_done_copy_is_fuller_keeps_that_one", async () => {
+    expect(await output(message("complete text"), message(""))).toEqual([message("complete text")]);
+  });
+
+  it("test_fields_when_only_the_done_copy_has_them_survive_the_fuller_copy", async () => {
+    const early = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "blob" };
+    const late = { type: "reasoning", id: "rs_1", summary: [{ type: "summary_text", text: "a long enough summary" }] };
+    expect(await output(early, late)).toEqual([{ ...early, ...late }]);
+  });
+});
