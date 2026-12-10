@@ -244,10 +244,14 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
     try {
       const jsonResponse = await convertResponsesStreamToJson(providerResponse.body);
       const hasFailed = jsonResponse.status === RESPONSES_STATUS.FAILED;
-      // A Responses client reads the failed object itself; other formats have no
+      // No terminal event: the turn was cut short, whatever arrived is not an answer.
+      const isCutShort = jsonResponse.status === RESPONSES_STATUS.IN_PROGRESS;
+      // A Responses client reads a failed object itself; other formats have no
       // such field, so a failure has to be an HTTP error for them.
-      if (hasFailed && sourceFormat !== FORMATS.OPENAI_RESPONSES) {
-        const message = jsonResponse.error?.message || "Upstream response failed";
+      if (isCutShort || (hasFailed && sourceFormat !== FORMATS.OPENAI_RESPONSES)) {
+        const message = isCutShort
+          ? "Upstream stream ended before a terminal event"
+          : jsonResponse.error?.message || "Upstream response failed";
         appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
         return createErrorResult(HTTP_STATUS.BAD_GATEWAY, message);
       }

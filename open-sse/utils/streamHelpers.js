@@ -4,6 +4,7 @@ import { buildErrorBody } from "./error.js";
 import { SSE_DONE } from "./sseConstants.js";
 
 const sharedEncoder = new TextEncoder();
+const GEMINI_FAMILY_FORMATS = new Set([FORMATS.GEMINI, FORMATS.GEMINI_CLI, FORMATS.ANTIGRAVITY, FORMATS.VERTEX]);
 
 // Parse SSE data line
 export function parseSSELine(line, format = null) {
@@ -179,14 +180,21 @@ export function formatSSE(data, sourceFormat) {
 // Returns encoded bytes: onAbortTerminal callbacks are enqueued verbatim, same
 // as buildAbortedResponsesTerminalBytes.
 //
+// Gemini-family clients take Google's error shape and reject the [DONE] sentinel.
+//
 // NOTE: non-SSE client formats (Ollama NDJSON) get an SSE frame here — dead in
 // practice because detectFormatByEndpoint never resolves to OLLAMA.
 export function buildStreamErrorBytes(statusCode, message, clientFormat) {
   const { error } = buildErrorBody(statusCode, message);
 
-  const sse = clientFormat === FORMATS.CLAUDE
-    ? formatSSE({ type: "error", error }, FORMATS.CLAUDE)
-    : formatSSE({ error }, clientFormat) + SSE_DONE;
+  let sse;
+  if (clientFormat === FORMATS.CLAUDE) {
+    sse = formatSSE({ type: "error", error }, FORMATS.CLAUDE);
+  } else if (GEMINI_FAMILY_FORMATS.has(clientFormat)) {
+    sse = formatSSE({ error: { code: statusCode, message: error.message, status: "UNAVAILABLE" } }, clientFormat);
+  } else {
+    sse = formatSSE({ error }, clientFormat) + SSE_DONE;
+  }
 
   return sharedEncoder.encode(sse);
 }

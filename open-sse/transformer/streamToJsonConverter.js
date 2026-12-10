@@ -18,16 +18,29 @@ function readUsage(state, usage) {
   if (usage.output_tokens_details) state.usage.output_tokens_details = usage.output_tokens_details;
 }
 
+const itemId = (item) => item?.id || item?.call_id;
+// Ids decide when both have one; some backends send none, then the slot's type does.
+const isSameItem = (held, item) => (itemId(held) && itemId(item) ? itemId(held) === itemId(item) : held?.type === item?.type);
+
+// A cut-off turn may carry a partial item only on the terminal event, beside
+// items that already arrived as output_item.done.
+function mergeTerminalOutput(items, output) {
+  output.forEach((item, index) => {
+    const id = itemId(item);
+    if (id && [...items.values()].some((held) => itemId(held) === id)) return;
+    const held = items.get(index);
+    if (held && isSameItem(held, item)) return;
+    items.set(held ? Math.max(...items.keys()) + 1 : index, item);
+  });
+}
+
 function readTerminalResponse(state, response, status) {
   state.status = status;
   if (response.model) state.model = response.model;
   if (response.usage) readUsage(state, response.usage);
   if (response.incomplete_details) state.incompleteDetails = response.incomplete_details;
   if (response.error) state.error = response.error;
-  // A cut-off turn may carry its partial items only on the terminal event.
-  if (state.items.size === 0 && Array.isArray(response.output)) {
-    response.output.forEach((item, index) => state.items.set(index, item));
-  }
+  if (Array.isArray(response.output)) mergeTerminalOutput(state.items, response.output);
 }
 
 /**
@@ -38,15 +51,17 @@ function processSSEMessage(msg, state) {
 
   const eventMatch = msg.match(/^event:\s*(.+)$/m);
   const dataMatch = msg.match(/^data:\s*(.+)$/m);
-  if (!eventMatch || !dataMatch) return;
+  if (!dataMatch) return;
 
-  const eventType = eventMatch[1].trim();
   const dataStr = dataMatch[1].trim();
   if (dataStr === "[DONE]") return;
 
   let parsed;
   try { parsed = JSON.parse(dataStr); }
   catch { return; }
+
+  // The `event:` line is optional: the payload names its own type.
+  const eventType = eventMatch?.[1].trim() || parsed.type || (parsed.error ? "error" : null);
 
   if (eventType === "response.created") {
     state.responseId = parsed.response?.id || state.responseId;
@@ -87,7 +102,7 @@ export async function convertResponsesStreamToJson(stream) {
   const state = {
     responseId: "",
     created: Math.floor(Date.now() / 1000),
-    status: "in_progress",
+    status: RESPONSES_STATUS.IN_PROGRESS,
     usage: { ...EMPTY_RESPONSE },
     items: new Map()
   };

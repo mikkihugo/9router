@@ -174,3 +174,41 @@ describe("streaming", () => {
     expect(extractUsage({ type, ...data })?.prompt_tokens).toBe(100);
   });
 });
+
+describe("terminal output beside completed items", () => {
+  const PARTIAL = { type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text: "partial" }] };
+  const THOUGHT = { ...REASONING, id: "rs_1" };
+  const cutOff = (doneItems, output) => [
+    ...done(doneItems),
+    ["response.incomplete", { response: response({ status: "incomplete", output }) }],
+  ];
+
+  it("test_partial_item_when_only_on_the_terminal_event_is_kept_beside_done_items", async () => {
+    const { body } = await toJson(cutOff([THOUGHT], [THOUGHT, PARTIAL]));
+    expect(body.choices[0].message.content).toBe("partial");
+  });
+
+  it.each([
+    ["with ids", [THOUGHT, PARTIAL]],
+    ["without ids", [{ ...THOUGHT, id: "" }, { ...PARTIAL, id: "" }]],
+  ])("test_items_when_repeated_on_the_terminal_event_%s_are_not_doubled", async (_label, items) => {
+    const { body } = await toJson(cutOff(items, items), FORMATS.OPENAI_RESPONSES);
+    expect(body.output).toEqual(items);
+  });
+
+  it("test_item_when_terminal_output_omits_an_earlier_one_is_matched_by_id", async () => {
+    const { body } = await toJson(cutOff([THOUGHT, PARTIAL], [PARTIAL]), FORMATS.OPENAI_RESPONSES);
+    expect(body.output).toEqual([THOUGHT, PARTIAL]);
+  });
+});
+
+describe("translator failure chunk (also used by the GitHub and Zed executors)", () => {
+  it.each([
+    ["response.failed", { response: { error: { message: "boom" } } }, "boom"],
+    ["error", { message: "boom" }, "boom"],
+    ["response.failed", { response: {} }, "Upstream response failed"],
+  ])("test_chunk_when_upstream_sends_%s_is_an_error_not_content", (type, data, message) => {
+    const [chunk] = toStream([[type, data]]);
+    expect({ choices: chunk?.choices, message: chunk?.error?.message }).toEqual({ choices: undefined, message });
+  });
+});

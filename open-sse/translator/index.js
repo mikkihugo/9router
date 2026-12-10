@@ -181,6 +181,9 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
   return result;
 }
 
+// An OpenAI-shaped error frame: an `error` and no choices.
+export const isStreamErrorChunk = (chunk) => !!chunk?.error && !chunk.choices;
+
 // Translate response chunk: target -> openai -> source
 export function translateResponse(targetFormat, sourceFormat, chunk, state) {
   ensureInitialized();
@@ -198,6 +201,10 @@ export function translateResponse(targetFormat, sourceFormat, chunk, state) {
     }
     return [restoreToolNames(decloakStreamChunk(chunk, state?.toolNameMap), state?.toolNameMap)];
   }
+
+  // Error frames pass through as they are; the stream layer writes them in the
+  // client's own format.
+  if (targetFormat === FORMATS.OPENAI && isStreamErrorChunk(chunk)) return [chunk];
 
   let results = [chunk];
   let openaiResults = null; // Store OpenAI intermediate results
@@ -224,6 +231,7 @@ export function translateResponse(targetFormat, sourceFormat, chunk, state) {
         openaiResults = results; // Store OpenAI intermediate
       }
     }
+    if (results.some(isStreamErrorChunk)) return results;
   }
 
   // Step 2: openai -> source (if source is not openai)

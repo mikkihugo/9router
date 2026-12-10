@@ -1,10 +1,11 @@
-import { translateResponse, initState } from "../translator/index.js";
+import { translateResponse, initState, isStreamErrorChunk } from "../translator/index.js";
+import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
 import { appendRequestLog } from "@/lib/usageDb.js";
 import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
-import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds } from "./streamHelpers.js";
+import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds, buildStreamErrorBytes } from "./streamHelpers.js";
 import { restoreToolNames } from "./opencodeFingerprint.js";
 import { getOpenAIResponsesEventName, isOpenAIResponsesTerminalEvent, formatIncompleteOpenAIResponsesStreamFailure } from "./responsesStreamHelpers.js";
 import { dbg, isDebugEnabled } from "./debugLog.js";
@@ -98,6 +99,7 @@ export function createSSEStream(options = {}) {
   let openAIResponsesTerminalSeen = false;
   let openAIResponsesDoneSent = false;
   let streamDoneSent = false;  // track duplicate [DONE] across transform + flush
+  let streamFailed = false;    // an error frame went to the client; nothing may follow it
   let finalized = false;
   let completionFlushTimer = null;
 
@@ -151,6 +153,18 @@ export function createSSEStream(options = {}) {
     finalizeStream();
   };
 
+  // End a translated stream with an error the client's SDK will raise, in place
+  // of a normal finish.
+  const failStream = (controller, message) => {
+    streamFailed = true;
+    const bytes = sourceFormat === FORMATS.OPENAI_RESPONSES
+      ? sharedEncoder.encode(`${formatIncompleteOpenAIResponsesStreamFailure(message)}${SSE_DONE}`)
+      : buildStreamErrorBytes(HTTP_STATUS.BAD_GATEWAY, message, sourceFormat);
+    reqLogger?.appendConvertedChunk?.(new TextDecoder().decode(bytes));
+    controller.enqueue(bytes);
+    sseEmittedCount++;
+  };
+
   return new TransformStream({
     transform(chunk, controller) {
       if (!ttftAt) ttftAt = Date.now();
@@ -162,6 +176,7 @@ export function createSSEStream(options = {}) {
       buffer = lines.pop() || "";
 
       for (const line of lines) {
+        if (streamFailed) break;
         const trimmed = line.trim();
         if (isDebugEnabled && trimmed) {
           sseLineCount++;
@@ -443,6 +458,11 @@ export function createSSEStream(options = {}) {
         if (translated?.length > 0) {
           for (const item of translated) {
             if (item === null || item === undefined) continue;
+            if (isStreamErrorChunk(item)) {
+              failStream(controller, item.error.message);
+              finalizeStream();
+              break;
+            }
             // Filter empty chunks
             if (!hasValuableContent(item, sourceFormat)) {
               continue; // Skip this empty chunk
@@ -474,7 +494,7 @@ export function createSSEStream(options = {}) {
         // The completion deferral can outlive the upstream: a broken chat upstream
         // may stall after finish_reason with no usage trailer and no [DONE], holding
         // the connection open. Bound the wait so the client still gets a terminal event.
-        if (targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.OPENAI_RESPONSES &&
+        if (!streamFailed && targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.OPENAI_RESPONSES &&
             state?.completionPending && !state?.completedSent && !completionFlushTimer) {
           completionFlushTimer = setTimeout(() => {
             completionFlushTimer = null;
@@ -523,6 +543,8 @@ export function createSSEStream(options = {}) {
           return;
         }
 
+        if (streamFailed) return finalizeStream();
+
         if (buffer.trim()) {
           // Same parse as the transform loop: without targetFormat this only
           // accepts "data: " lines, so an NDJSON provider (Ollama) lost whatever
@@ -538,6 +560,10 @@ export function createSSEStream(options = {}) {
             // log a tail chunk's tokens instead of falling back to null.
             const extracted = extractUsage(parsed);
             if (extracted) state.usage = mergeUsage(state.usage, extracted);
+            if (targetFormat === FORMATS.OPENAI_RESPONSES
+                && isOpenAIResponsesTerminalEvent(getOpenAIResponsesEventName(currentOpenAIResponsesEvent, parsed), parsed)) {
+              openAIResponsesTerminalSeen = true;
+            }
 
             const translated = translateResponse(targetFormat, sourceFormat, parsed, state);
 
@@ -551,12 +577,24 @@ export function createSSEStream(options = {}) {
             if (translated?.length > 0) {
               for (const item of translated) {
                 if (item === null || item === undefined) continue;
+                if (isStreamErrorChunk(item)) {
+                  failStream(controller, item.error.message);
+                  return finalizeStream();
+                }
                 const output = formatSSE(item, sourceFormat);
                 reqLogger?.appendConvertedChunk?.(output);
                 controller.enqueue(sharedEncoder.encode(output));
               }
             }
           }
+        }
+
+        // A Responses upstream that closes without a terminal event was cut
+        // short; the translator's flush would report it as finished.
+        if (targetFormat === FORMATS.OPENAI_RESPONSES && sourceFormat !== FORMATS.OPENAI_RESPONSES
+            && !openAIResponsesTerminalSeen) {
+          failStream(controller, "Upstream stream ended before a terminal event");
+          return finalizeStream();
         }
 
         const flushed = translateResponse(targetFormat, sourceFormat, null, state);

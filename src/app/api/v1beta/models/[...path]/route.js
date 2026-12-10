@@ -7,8 +7,10 @@ import {
 } from "@/sse/services/auth.js";
 import { getSettings } from "@/lib/localDb";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
-import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS } from "open-sse/config/runtimeConfig.js";
+import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS, HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { initTranslators } from "open-sse/translator/index.js";
+import { buildStreamErrorBytes } from "open-sse/utils/streamHelpers.js";
+import { FORMATS } from "open-sse/translator/formats.js";
 import { getKeyAccessContext, enforceKeyAccessResolved } from "@/sse/services/keyAccess.js";
 
 let initialized = false;
@@ -460,6 +462,10 @@ function transformOpenAISSEToGeminiSSE(upstreamResponse, model) {
         }
 
         const choice = parsed.choices?.[0];
+        // An error frame has no choices; dropping it would look like a clean end.
+        if (!choice && parsed.error) {
+          controller.enqueue(buildStreamErrorBytes(HTTP_STATUS.BAD_GATEWAY, parsed.error.message, FORMATS.GEMINI));
+        }
         if (!choice) continue;
 
         const delta = choice.delta || {};

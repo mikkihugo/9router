@@ -12,6 +12,8 @@ import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK } fro
 import { incompleteToOpenAIFinish } from "../concerns/finishReason.js";
 import { RESPONSES_STATUS } from "../schema/finishReasons.js";
 import { RESPONSES_EVENT } from "../schema/streamEvents.js";
+import { buildErrorBody } from "../../utils/error.js";
+import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 
 /**
  * Translate OpenAI chunk to Responses API events
@@ -677,23 +679,16 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
   }
 
   // Error events from Responses API (e.g. model_not_found)
-  if (eventType === "error" || eventType === "response.failed") {
+  if (eventType === "error" || eventType === "response.failed" || (!eventType && chunk.error)) {
     // Avoid emitting duplicate errors (error + response.failed arrive back-to-back)
     if (state.finishReasonSent) return null;
 
-    const error = data.error || data.response?.error;
-    if (error) {
-      state.error = error;
-      state.finishReasonSent = true;
+    const error = data.error || data.response?.error || data;
+    state.error = error;
+    state.finishReasonSent = true;
 
-      // Surface the error as an OpenAI-compatible error chunk
-      return buildChunk(
-        { id: state.chatId || `chatcmpl-${Date.now()}`, created: state.created || Math.floor(Date.now() / 1000), model: state.model || MODEL_FALLBACK },
-        { content: `[Error] ${error.message || JSON.stringify(error)}` },
-        OPENAI_FINISH.STOP
-      );
-    }
-    return null;
+    // An error frame, never assistant text with a normal finish: SDKs must raise.
+    return buildErrorBody(HTTP_STATUS.BAD_GATEWAY, error.message || "Upstream response failed");
   }
 
   // Reasoning (summary, or raw reasoning_text) → reasoning_content for the client
