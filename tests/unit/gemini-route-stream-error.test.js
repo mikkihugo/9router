@@ -14,8 +14,15 @@ vi.mock("@/lib/localDb", () => ({ getSettings: vi.fn(async () => ({})) }));
 
 const { POST } = await import("../../src/app/api/v1beta/models/[...path]/route.js");
 
-async function streamThroughRoute(upstreamSse) {
-  handleChatMock.mockResolvedValue(new Response(upstreamSse, { headers: { "Content-Type": "text/event-stream" } }));
+// `chunks` are byte arrays or strings, delivered to the route one read at a time.
+async function streamThroughRoute(...chunks) {
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk);
+      controller.close();
+    },
+  });
+  handleChatMock.mockResolvedValue(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
   const request = new Request("http://localhost/v1beta/models/xai/any:streamGenerateContent", {
     method: "POST",
     body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "q" }] }] }),
@@ -28,5 +35,27 @@ describe("/v1beta streaming errors", () => {
   it("test_error_frame_when_received_is_forwarded_as_a_gemini_error", async () => {
     const text = await streamThroughRoute(`data: ${JSON.stringify({ error: { message: "upstream exploded" } })}\n\ndata: [DONE]\n\n`);
     expect(text).toBe(`data: ${JSON.stringify({ error: { code: 502, message: "upstream exploded", status: "UNAVAILABLE" } })}\n\n`);
+  });
+});
+
+describe("/v1beta lines cut between chunks", () => {
+  // Multi-byte characters, so some boundaries fall inside one.
+  const SSE = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "grüße €" } }] })}\n\n`
+    + `data: ${JSON.stringify({ error: { message: "upstream exploded" } })}\n\n`
+    + "data: [DONE]\n\n";
+  const bytes = new TextEncoder().encode(SSE);
+
+  it("test_output_when_split_at_any_byte_is_the_same_as_unsplit", async () => {
+    const whole = await streamThroughRoute(bytes);
+    const broken = [];
+    for (let at = 1; at < bytes.length; at++) {
+      if (await streamThroughRoute(bytes.slice(0, at), bytes.slice(at)) !== whole) broken.push(at);
+    }
+    expect(broken).toEqual([]);
+  });
+
+  it("test_last_line_when_the_stream_ends_without_a_newline_is_delivered", async () => {
+    const text = await streamThroughRoute(`data: ${JSON.stringify({ error: { message: "upstream exploded" } })}`);
+    expect(text).toContain("upstream exploded");
   });
 });
