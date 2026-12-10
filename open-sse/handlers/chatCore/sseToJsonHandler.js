@@ -9,6 +9,8 @@ import { PROVIDERS } from "../../config/providers.js";
 import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
 import { extractReasoningText } from "../../translator/concerns/reasoning.js";
+import { incompleteToOpenAIFinish } from "../../translator/concerns/finishReason.js";
+import { RESPONSES_STATUS } from "../../translator/schema/finishReasons.js";
 
 // Responses-API providers (e.g. codex) may emit SSE without content-type + use Responses output shape
 const isResponsesProvider = (p) => PROVIDERS[p]?.format === FORMATS.OPENAI_RESPONSES;
@@ -21,6 +23,18 @@ function textFromResponsesMessageItem(item) {
   const anyText = item.content.find((c) => typeof c.text === "string");
   if (typeof anyText?.text === "string") return anyText.text;
   return "";
+}
+
+// A reasoning item carries its text as a summary, or raw as reasoning_text content.
+function textFromResponsesReasoning(output) {
+  return (output || [])
+    .filter((item) => item?.type === RESPONSES_ITEM.REASONING)
+    .map((item) => {
+      const parts = item.summary?.length ? item.summary : item.content;
+      return (parts || []).map((part) => part?.text || "").join("");
+    })
+    .filter(Boolean)
+    .join("\n");
 }
 
 /**
@@ -229,11 +243,27 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
   if (isCodexResponsesApi) {
     try {
       const jsonResponse = await convertResponsesStreamToJson(providerResponse.body);
-      if (onRequestSuccess) await onRequestSuccess();
+      const hasFailed = jsonResponse.status === RESPONSES_STATUS.FAILED;
+      // A Responses client reads the failed object itself; other formats have no
+      // such field, so a failure has to be an HTTP error for them.
+      if (hasFailed && sourceFormat !== FORMATS.OPENAI_RESPONSES) {
+        const message = jsonResponse.error?.message || "Upstream response failed";
+        appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
+        return createErrorResult(HTTP_STATUS.BAD_GATEWAY, message);
+      }
+      if (!hasFailed && onRequestSuccess) await onRequestSuccess();
 
       const usage = jsonResponse.usage || {};
-      appendLog({ tokens: usage, status: "200 OK" });
-      saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
+      // Responses input_tokens already includes the cached part, unlike Claude's.
+      const cachedInInput = usage.input_tokens_details?.cached_tokens || 0;
+      const reasoningTokens = usage.output_tokens_details?.reasoning_tokens || 0;
+      const recordedUsage = {
+        ...usage,
+        ...(cachedInInput > 0 ? { cached_tokens: cachedInInput } : {}),
+        ...(reasoningTokens > 0 ? { reasoning_tokens: reasoningTokens } : {})
+      };
+      appendLog({ tokens: recordedUsage, status: "200 OK" });
+      saveUsageStats({ provider, model, tokens: recordedUsage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
       if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
       // Same cache-inclusive total for the recorded detail, so the DB and the
@@ -267,10 +297,14 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
       const cacheCreate = usage.cache_creation_input_tokens || 0;
       const inTokens = (usage.input_tokens || 0) + cacheRead + cacheCreate;
       const outTokens = usage.output_tokens || 0;
-      const cacheDetails = (cacheRead > 0 || cacheCreate > 0)
+      const cachedTokens = cacheRead || cachedInInput;
+      const cacheDetails = (cachedTokens > 0 || cacheCreate > 0)
         ? { prompt_tokens_details: {
-              ...(cacheRead > 0 ? { cached_tokens: cacheRead } : {}),
+              ...(cachedTokens > 0 ? { cached_tokens: cachedTokens } : {}),
               ...(cacheCreate > 0 ? { cache_creation_tokens: cacheCreate } : {}) } }
+        : {};
+      const reasoningDetails = reasoningTokens > 0
+        ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } }
         : {};
       let finalResp;
 
@@ -290,15 +324,22 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
       } else {
         const message = { role: "assistant", content: textContent || (hasToolCalls ? null : "") };
         if (hasToolCalls) message.tool_calls = toolCalls;
+        // As on the chat path: a Claude client gets thinking blocks, an OpenAI
+        // client gets the reasoning only when there is no answer beside it.
+        const reasoningText = textFromResponsesReasoning(jsonResponse.output);
+        if (reasoningText && (sourceFormat === FORMATS.CLAUDE || !textContent)) {
+          message.reasoning_content = reasoningText;
+        }
         const responseDone = jsonResponse.status === "completed" || jsonResponse.status === "done";
-        const finishReason = hasToolCalls ? "tool_calls" : (responseDone ? "stop" : (jsonResponse.status || "stop"));
+        const finishReason = incompleteToOpenAIFinish(jsonResponse.status, jsonResponse.incomplete_details)
+          || (hasToolCalls ? "tool_calls" : (responseDone ? "stop" : (jsonResponse.status || "stop")));
         finalResp = {
           id: jsonResponse.id || `chatcmpl-${Date.now()}`,
           object: "chat.completion",
           created: jsonResponse.created_at || Math.floor(Date.now() / 1000),
           model: jsonResponse.model || model,
           choices: [{ index: 0, message, finish_reason: finishReason }],
-          usage: { prompt_tokens: inTokens, completion_tokens: outTokens, total_tokens: inTokens + outTokens, ...cacheDetails }
+          usage: { prompt_tokens: inTokens, completion_tokens: outTokens, total_tokens: inTokens + outTokens, ...cacheDetails, ...reasoningDetails }
         };
       }
 

@@ -1,6 +1,6 @@
 // Concern #6: finish_reason / stop_reason mapping.
 // One entry per direction; switch by special format, default handles common providers.
-import { OPENAI_FINISH, CLAUDE_STOP, GEMINI_FINISH } from "../schema/finishReasons.js";
+import { OPENAI_FINISH, CLAUDE_STOP, GEMINI_FINISH, RESPONSES_STATUS, RESPONSES_INCOMPLETE_REASON } from "../schema/finishReasons.js";
 
 // upstream finish/stop reason → OpenAI finish_reason
 export function toOpenAIFinish(reason, format) {
@@ -65,4 +65,13 @@ export function fromOpenAIFinish(reason, format) {
     default:
       return reason;
   }
+}
+
+// Responses terminal state → OpenAI finish_reason for a cut-off turn; null when
+// the turn was not cut off (the caller then picks stop or tool_calls).
+export function incompleteToOpenAIFinish(status, incompleteDetails) {
+  if (status !== RESPONSES_STATUS.INCOMPLETE) return null;
+  return incompleteDetails?.reason === RESPONSES_INCOMPLETE_REASON.CONTENT_FILTER
+    ? OPENAI_FINISH.CONTENT_FILTER
+    : OPENAI_FINISH.LENGTH;
 }

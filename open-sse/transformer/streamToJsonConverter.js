@@ -6,6 +6,30 @@
 
 import { readResponsesJsonChunk } from "../utils/responsesJsonIdleTimeout.js";
 
+import { RESPONSES_STATUS } from "../translator/schema/finishReasons.js";
+import { RESPONSES_EVENT } from "../translator/schema/streamEvents.js";
+
+// Terminal usage, keeping the cached/reasoning breakdowns the totals come with.
+function readUsage(state, usage) {
+  state.usage.input_tokens = usage.input_tokens || 0;
+  state.usage.output_tokens = usage.output_tokens || 0;
+  state.usage.total_tokens = usage.total_tokens || 0;
+  if (usage.input_tokens_details) state.usage.input_tokens_details = usage.input_tokens_details;
+  if (usage.output_tokens_details) state.usage.output_tokens_details = usage.output_tokens_details;
+}
+
+function readTerminalResponse(state, response, status) {
+  state.status = status;
+  if (response.model) state.model = response.model;
+  if (response.usage) readUsage(state, response.usage);
+  if (response.incomplete_details) state.incompleteDetails = response.incomplete_details;
+  if (response.error) state.error = response.error;
+  // A cut-off turn may carry its partial items only on the terminal event.
+  if (state.items.size === 0 && Array.isArray(response.output)) {
+    response.output.forEach((item, index) => state.items.set(index, item));
+  }
+}
+
 /**
  * Process a single SSE message and update state accordingly.
  */
@@ -29,15 +53,18 @@ function processSSEMessage(msg, state) {
     state.created = parsed.response?.created_at || state.created;
   } else if (eventType === "response.output_item.done") {
     state.items.set(parsed.output_index ?? 0, parsed.item);
-  } else if (eventType === "response.completed" || eventType === "response.done") {
-    state.status = "completed";
-    if (parsed.response?.usage) {
-      state.usage.input_tokens = parsed.response.usage.input_tokens || 0;
-      state.usage.output_tokens = parsed.response.usage.output_tokens || 0;
-      state.usage.total_tokens = parsed.response.usage.total_tokens || 0;
-    }
-  } else if (eventType === "response.failed") {
-    state.status = "failed";
+  } else if (eventType === RESPONSES_EVENT.COMPLETED || eventType === "response.done") {
+    const status = parsed.response?.status === RESPONSES_STATUS.INCOMPLETE
+      ? RESPONSES_STATUS.INCOMPLETE
+      : RESPONSES_STATUS.COMPLETED;
+    readTerminalResponse(state, parsed.response || {}, status);
+  } else if (eventType === RESPONSES_EVENT.INCOMPLETE) {
+    readTerminalResponse(state, parsed.response || {}, RESPONSES_STATUS.INCOMPLETE);
+  } else if (eventType === RESPONSES_EVENT.FAILED) {
+    readTerminalResponse(state, parsed.response || {}, RESPONSES_STATUS.FAILED);
+  } else if (eventType === "error") {
+    state.status = RESPONSES_STATUS.FAILED;
+    state.error = parsed.error || { message: parsed.message };
   }
 }
 
@@ -100,6 +127,9 @@ export async function convertResponsesStreamToJson(stream) {
     created_at: state.created,
     status: state.status || "completed",
     output,
-    usage: state.usage
+    usage: state.usage,
+    ...(state.model ? { model: state.model } : {}),
+    ...(state.incompleteDetails ? { incomplete_details: state.incompleteDetails } : {}),
+    ...(state.error ? { error: state.error } : {})
   };
 }

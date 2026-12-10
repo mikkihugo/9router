@@ -9,6 +9,9 @@ import { buildUsage } from "../concerns/usage.js";
 import { fallbackToolCallId } from "../concerns/toolCall.js";
 import { reasoningDelta, extractReasoningText } from "../concerns/reasoning.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK } from "../schema/index.js";
+import { incompleteToOpenAIFinish } from "../concerns/finishReason.js";
+import { RESPONSES_STATUS } from "../schema/finishReasons.js";
+import { RESPONSES_EVENT } from "../schema/streamEvents.js";
 
 /**
  * Translate OpenAI chunk to Responses API events
@@ -633,8 +636,9 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     return null;
   }
 
-  // Response completed
-  if (eventType === "response.completed" || eventType === "response.done") {
+  // Response completed, or cut off (token limit / content filter)
+  const isIncompleteEvent = eventType === RESPONSES_EVENT.INCOMPLETE;
+  if (eventType === RESPONSES_EVENT.COMPLETED || eventType === "response.done" || isIncompleteEvent) {
     // Extract usage from response.completed event
     const responseUsage = data.response?.usage;
     if (responseUsage && typeof responseUsage === "object") {
@@ -644,11 +648,14 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       // Cache info is in input_tokens_details.cached_tokens
       const cacheReadTokens = responseUsage.input_tokens_details?.cached_tokens || responseUsage.cache_read_input_tokens || 0;
       
-      state.usage = buildUsage({ promptTokens: inputTokens, completionTokens: outputTokens, totalTokens: inputTokens + outputTokens, cachedTokens: cacheReadTokens });
+      const reasoningTokens = responseUsage.output_tokens_details?.reasoning_tokens || 0;
+      state.usage = buildUsage({ promptTokens: inputTokens, completionTokens: outputTokens, totalTokens: inputTokens + outputTokens, cachedTokens: cacheReadTokens, reasoningTokens });
     }
     
     if (!state.finishReasonSent) {
-      const finishReason = computeFinishReason(state);
+      const status = isIncompleteEvent ? RESPONSES_STATUS.INCOMPLETE : data.response?.status;
+      const finishReason = incompleteToOpenAIFinish(status, data.response?.incomplete_details)
+        || computeFinishReason(state);
 
       state.finishReasonSent = true;
       state.finishReason = finishReason; // Mark for usage injection in stream.js
@@ -689,10 +696,13 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     return null;
   }
 
-  // Reasoning summary delta → emit as reasoning_content for client thinking display
-  if (eventType === "response.reasoning_summary_text.delta") {
+  // Reasoning (summary, or raw reasoning_text) → reasoning_content for the client
+  if (eventType === "response.reasoning_summary_text.delta" || eventType === "response.reasoning_text.delta") {
     const delta = data.delta || "";
     if (!delta) return null;
+    // Whichever kind arrives first is the one forwarded, so text is not doubled.
+    state.respReasoningEvent ??= eventType;
+    if (state.respReasoningEvent !== eventType) return null;
     return buildChunk(
       { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
       reasoningDelta(delta)
