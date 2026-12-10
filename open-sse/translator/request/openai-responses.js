@@ -17,6 +17,8 @@ import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
 const MAX_TOOL_NAME_LEN = 128;
 const INSTRUCTIONS_SEPARATOR = "\n\n";
 const JSON_SCHEMA_FORMAT = "json_schema";
+const JSON_OBJECT_FORMAT = "json_object";
+const JSON_KEYWORD = /json/i;
 
 /**
  * Convert OpenAI Responses API request to OpenAI Chat Completions format
@@ -278,6 +280,23 @@ function toResponsesToolChoice(toolChoice) {
   return name ? { type: OPENAI_BLOCK.FUNCTION, name } : toolChoice;
 }
 
+const toInstructionMessage = ({ role, text }) => ({
+  type: RESPONSES_ITEM.MESSAGE,
+  role,
+  content: [{ type: RESPONSES_ITEM.INPUT_TEXT, text }]
+});
+
+const mentionsJson = (inputItems) => inputItems.some((item) =>
+  item.content?.some?.((part) => JSON_KEYWORD.test(part.text || "")));
+
+// Responses rejects json_object unless "json" appears in `input`; `instructions`
+// does not count. Chat accepted it from the system prompt.
+function needsInstructionsInInput(responseFormat, inputItems, instructions) {
+  return responseFormat?.type === JSON_OBJECT_FORMAT
+    && !mentionsJson(inputItems)
+    && instructions.some(({ text }) => JSON_KEYWORD.test(text));
+}
+
 // Chat `response_format` is Responses `text.format`, with json_schema flattened.
 function toResponsesTextFormat({ type, json_schema: jsonSchema }) {
   return type === JSON_SCHEMA_FORMAT ? { type, ...jsonSchema } : { type };
@@ -365,13 +384,9 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials,
       const text = extractInstructionsText(msg.content);
       if (!text) continue;
       if (result.input.length === 0) {
-        leadingInstructions.push(text);
+        leadingInstructions.push({ role: msg.role, text });
       } else {
-        result.input.push({
-          type: RESPONSES_ITEM.MESSAGE,
-          role: msg.role,
-          content: [{ type: RESPONSES_ITEM.INPUT_TEXT, text }]
-        });
+        result.input.push(toInstructionMessage({ role: msg.role, text }));
       }
       continue;
     }
@@ -444,7 +459,12 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials,
   }
 
   // With no system message this stays empty (executors may fill it)
-  result.instructions = leadingInstructions.join(INSTRUCTIONS_SEPARATOR);
+  if (needsInstructionsInInput(body.response_format, result.input, leadingInstructions)) {
+    result.input.unshift(...leadingInstructions.map(toInstructionMessage));
+    result.instructions = "";
+  } else {
+    result.instructions = leadingInstructions.map(({ text }) => text).join(INSTRUCTIONS_SEPARATOR);
+  }
 
   // Convert tools format
   if (body.tools && Array.isArray(body.tools)) {

@@ -75,6 +75,35 @@ describe("system and developer messages", () => {
   });
 });
 
+describe("json_object needs the word json in input", () => {
+  const JSON_FORMAT = { response_format: { type: "json_object" } };
+  const items = (messages, extra = JSON_FORMAT) =>
+    openaiToOpenAIResponsesRequest(MODEL, { messages, ...extra }, true, null);
+  const system = { role: "system", content: "Reply in JSON." };
+
+  it("test_system_prompt_when_it_alone_says_json_stays_in_input", () => {
+    const out = items([system, USER]);
+    expect([out.instructions, out.input[0]])
+      .toEqual(["", { type: "message", role: "system", content: [{ type: "input_text", text: "Reply in JSON." }] }]);
+  });
+
+  it("test_system_prompts_when_kept_in_input_stay_in_order", () => {
+    const out = items([{ role: "developer", content: "Be brief." }, system, USER]);
+    expect(out.input.map((item) => item.role)).toEqual(["developer", "system", "user"]);
+  });
+
+  it("test_system_prompt_when_the_user_also_says_json_goes_to_instructions", () => {
+    expect(items([system, { role: "user", content: "as json please" }]).instructions).toBe("Reply in JSON.");
+  });
+
+  it.each([
+    ["json_schema", { response_format: { type: "json_schema", json_schema: { name: "a", schema: SCHEMA } } }],
+    ["absent", {}],
+  ])("test_system_prompt_when_response_format_is_%s_goes_to_instructions", (_label, extra) => {
+    expect(items([system, USER], extra).instructions).toBe("Reply in JSON.");
+  });
+});
+
 describe("provider-declared passthrough params", () => {
   const EXTRA = { user: "u-1", search_parameters: { mode: "auto" } };
 
