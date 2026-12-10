@@ -8,6 +8,7 @@ import { readResponsesJsonChunk } from "../utils/responsesJsonIdleTimeout.js";
 
 import { RESPONSES_STATUS } from "../translator/schema/finishReasons.js";
 import { createSseLineEndingNormalizer } from "../utils/streamHelpers.js";
+import { RESPONSES_ERROR_TERMINAL_WAIT_MS } from "../utils/responsesStreamHelpers.js";
 import { RESPONSES_EVENT } from "../translator/schema/streamEvents.js";
 
 // Terminal usage, keeping the cached/reasoning breakdowns the totals come with.
@@ -45,6 +46,7 @@ function mergeTerminalOutput(items, output) {
 
 function readTerminalResponse(state, response, status) {
   state.status = status;
+  state.hasTerminalEvent = true;
   if (response.model) state.model = response.model;
   if (response.usage) readUsage(state, response.usage);
   if (response.incomplete_details) state.incompleteDetails = response.incomplete_details;
@@ -117,6 +119,10 @@ export async function convertResponsesStreamToJson(stream) {
     items: new Map()
   };
 
+  let errorWait = null;
+  // Not awaited: cancelling must never be what holds the reply back.
+  const stopReading = () => reader.cancel().catch(() => {});
+
   try {
     while (true) {
       const { done, value } = await readResponsesJsonChunk(reader);
@@ -129,6 +135,14 @@ export async function convertResponsesStreamToJson(stream) {
       for (const msg of messages) {
         processSSEMessage(msg, state);
       }
+
+      // Nothing follows a terminal event, so do not wait for the connection.
+      if (state.hasTerminalEvent) {
+        stopReading();
+        break;
+      }
+      // A bare error: give response.failed a bounded time to arrive.
+      if (state.error && !errorWait) errorWait = setTimeout(stopReading, RESPONSES_ERROR_TERMINAL_WAIT_MS);
     }
 
     // Flush remaining buffer (last event may not end with \n\n)
@@ -136,6 +150,7 @@ export async function convertResponsesStreamToJson(stream) {
       processSSEMessage(buffer, state);
     }
   } finally {
+    clearTimeout(errorWait);
     reader.releaseLock();
   }
 
