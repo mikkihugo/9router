@@ -100,6 +100,7 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
 
   const translationOptions = {
     preserveCacheControl: targetFormat === FORMATS.OPENAI && !!PROVIDERS[provider]?.quirks?.preserveCacheControl,
+    responsesPassthroughParams: PROVIDERS[provider]?.quirks?.responsesPassthroughParams,
   };
 
   // If same format, skip translation steps
@@ -125,7 +126,7 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
       if (targetFormat !== FORMATS.OPENAI) {
         const fromOpenAI = requestRegistry.get(`${FORMATS.OPENAI}:${targetFormat}`);
         if (fromOpenAI) {
-          result = fromOpenAI(model, result, stream, credentials);
+          result = fromOpenAI(model, result, stream, credentials, translationOptions);
         }
       }
     }

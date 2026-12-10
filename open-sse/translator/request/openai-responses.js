@@ -15,6 +15,8 @@ import {
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
 
 const MAX_TOOL_NAME_LEN = 128;
+const INSTRUCTIONS_SEPARATOR = "\n\n";
+const JSON_SCHEMA_FORMAT = "json_schema";
 
 /**
  * Convert OpenAI Responses API request to OpenAI Chat Completions format
@@ -269,6 +271,18 @@ function extractInstructionsText(content) {
   return "";
 }
 
+// Chat nests the forced function under `function`; Responses names it directly.
+// Mode strings ("auto" | "required" | "none") and flat choices are shared by both.
+function toResponsesToolChoice(toolChoice) {
+  const name = toolChoice?.function?.name;
+  return name ? { type: OPENAI_BLOCK.FUNCTION, name } : toolChoice;
+}
+
+// Chat `response_format` is Responses `text.format`, with json_schema flattened.
+function toResponsesTextFormat({ type, json_schema: jsonSchema }) {
+  return type === JSON_SCHEMA_FORMAT ? { type, ...jsonSchema } : { type };
+}
+
 /**
  * Ensure object schema always has properties field (required by Codex Responses API)
  */
@@ -317,8 +331,11 @@ function buildReasoningInputItem(msg) {
 
 /**
  * Convert OpenAI Chat Completions to OpenAI Responses API format
+ * @param {object} [options]
+ * @param {string[]} [options.responsesPassthroughParams] - request fields the
+ *   target provider accepts on its Responses API under the same name
  */
-export function openaiToOpenAIResponsesRequest(model, body, stream, credentials) {
+export function openaiToOpenAIResponsesRequest(model, body, stream, credentials, options = {}) {
   // Body already in Responses API format (e.g. Cursor CLI calling /chat/completions with input[])
   if (body.input) {
     const out = { ...body, model, stream: true };
@@ -338,19 +355,25 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
     store: false
   };
 
-  // Extract system message as instructions
-  let hasSystemMessage = false;
+  // System/developer messages that open the conversation become `instructions`.
+  // Later ones stay where they are, so their position and the cached prefix hold.
+  const leadingInstructions = [];
   const messages = body.messages || [];
 
   for (const msg of messages) {
     if (msg.role === ROLE.SYSTEM || msg.role === ROLE.DEVELOPER) {
-      // Use the first instruction-bearing message as instructions.
-      // OpenAI recommends role="developer" for GPT-5/Codex as the system-level prompt.
-      if (!hasSystemMessage) {
-        result.instructions = extractInstructionsText(msg.content);
-        hasSystemMessage = true;
+      const text = extractInstructionsText(msg.content);
+      if (!text) continue;
+      if (result.input.length === 0) {
+        leadingInstructions.push(text);
+      } else {
+        result.input.push({
+          type: RESPONSES_ITEM.MESSAGE,
+          role: msg.role,
+          content: [{ type: RESPONSES_ITEM.INPUT_TEXT, text }]
+        });
       }
-      continue; // Skip instruction messages in input
+      continue;
     }
 
     // Convert user/assistant messages to input items
@@ -420,10 +443,8 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
     }
   }
 
-  // If no system message, leave instructions empty (will be filled by executor)
-  if (!hasSystemMessage) {
-    result.instructions = "";
-  }
+  // With no system message this stays empty (executors may fill it)
+  result.instructions = leadingInstructions.join(INSTRUCTIONS_SEPARATOR);
 
   // Convert tools format
   if (body.tools && Array.isArray(body.tools)) {
@@ -458,6 +479,12 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
   if (body.reasoning_effort !== undefined) result.reasoning = { effort: body.reasoning_effort, summary: "auto" };
   if (body.service_tier !== undefined) result.service_tier = body.service_tier;
   if (body.prompt_cache_key !== undefined) result.prompt_cache_key = body.prompt_cache_key;
+  if (body.tool_choice !== undefined) result.tool_choice = toResponsesToolChoice(body.tool_choice);
+  if (body.parallel_tool_calls !== undefined) result.parallel_tool_calls = body.parallel_tool_calls;
+  if (body.response_format) result.text = { format: toResponsesTextFormat(body.response_format) };
+  for (const param of options.responsesPassthroughParams || []) {
+    if (body[param] !== undefined) result[param] = body[param];
+  }
 
   return result;
 }
