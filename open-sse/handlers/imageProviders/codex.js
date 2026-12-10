@@ -342,7 +342,7 @@ function buildSseResponse(providerResponse, log, onSuccess, onUsage) {
   });
 }
 
-export default {
+const codexImageAdapter = {
   stream: true,
   // ChatGPT Free accounts have the image_generation tool stripped server-side
   // (upstream returns 400 "Tool choice 'image_generation' must be specified with 'tools' parameter").
@@ -458,3 +458,5 @@ export default {
   },
   normalize: (responseBody) => responseBody,
 };
+
+export default codexImageAdapter;
