@@ -33,7 +33,7 @@ async function codexWireBody(model) {
 
 const texts = (body) => body.input.filter((item) => item.type === "message").map((item) => [item.role, item.content[0].text]);
 
-beforeEach(() => fetchMock.mockReset());
+beforeEach(() => { fetchMock.mockReset(); });
 
 describe("Codex JSON mode", () => {
   it("test_instructions_when_the_system_prompt_alone_says_json_are_the_clients", async () => {

@@ -85,7 +85,7 @@ const finishedNormally = (text) => payloads(text).some((p) =>
   || p.response?.candidates?.[0]?.finishReason
   || p.type === "response.completed");
 
-beforeEach(() => fetchMock.mockReset());
+beforeEach(() => { fetchMock.mockReset(); });
 
 describe("JSON reply: stream without a usable end", () => {
   it.each(["openai", "claude", "responses"])("test_status_when_%s_client_gets_a_cut_stream_is_502", async (client) => {
