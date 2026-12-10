@@ -19,6 +19,7 @@ const INSTRUCTIONS_SEPARATOR = "\n\n";
 const JSON_SCHEMA_FORMAT = "json_schema";
 const JSON_OBJECT_FORMAT = "json_object";
 const JSON_KEYWORD = /json/i;
+const JSON_MODE_INPUT_HINT = "Respond with a JSON object.";
 
 /**
  * Convert OpenAI Responses API request to OpenAI Chat Completions format
@@ -280,7 +281,7 @@ function toResponsesToolChoice(toolChoice) {
   return name ? { type: OPENAI_BLOCK.FUNCTION, name } : toolChoice;
 }
 
-const toInstructionMessage = ({ role, text }) => ({
+const toTextMessage = (role, text) => ({
   type: RESPONSES_ITEM.MESSAGE,
   role,
   content: [{ type: RESPONSES_ITEM.INPUT_TEXT, text }]
@@ -288,14 +289,6 @@ const toInstructionMessage = ({ role, text }) => ({
 
 const mentionsJson = (inputItems) => inputItems.some((item) =>
   item.content?.some?.((part) => JSON_KEYWORD.test(part.text || "")));
-
-// Responses rejects json_object unless "json" appears in `input`; `instructions`
-// does not count. Chat accepted it from the system prompt.
-function needsInstructionsInInput(responseFormat, inputItems, instructions) {
-  return responseFormat?.type === JSON_OBJECT_FORMAT
-    && !mentionsJson(inputItems)
-    && instructions.some(({ text }) => JSON_KEYWORD.test(text));
-}
 
 // Chat `response_format` is Responses `text.format`, with json_schema flattened.
 function toResponsesTextFormat({ type, json_schema: jsonSchema }) {
@@ -384,9 +377,9 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials,
       const text = extractInstructionsText(msg.content);
       if (!text) continue;
       if (result.input.length === 0) {
-        leadingInstructions.push({ role: msg.role, text });
+        leadingInstructions.push(text);
       } else {
-        result.input.push(toInstructionMessage({ role: msg.role, text }));
+        result.input.push(toTextMessage(msg.role, text));
       }
       continue;
     }
@@ -459,11 +452,13 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials,
   }
 
   // With no system message this stays empty (executors may fill it)
-  if (needsInstructionsInInput(body.response_format, result.input, leadingInstructions)) {
-    result.input.unshift(...leadingInstructions.map(toInstructionMessage));
-    result.instructions = "";
-  } else {
-    result.instructions = leadingInstructions.map(({ text }) => text).join(INSTRUCTIONS_SEPARATOR);
+  result.instructions = leadingInstructions.join(INSTRUCTIONS_SEPARATOR);
+
+  // Responses rejects json_object unless "json" appears in `input`; `instructions`
+  // does not count, though Chat accepted the word from the system prompt.
+  if (body.response_format?.type === JSON_OBJECT_FORMAT
+      && JSON_KEYWORD.test(result.instructions) && !mentionsJson(result.input)) {
+    result.input.unshift(toTextMessage(ROLE.DEVELOPER, JSON_MODE_INPUT_HINT));
   }
 
   // Convert tools format
