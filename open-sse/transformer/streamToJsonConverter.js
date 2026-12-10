@@ -7,6 +7,7 @@
 import { readResponsesJsonChunk } from "../utils/responsesJsonIdleTimeout.js";
 
 import { RESPONSES_STATUS } from "../translator/schema/finishReasons.js";
+import { createSseLineEndingNormalizer } from "../utils/streamHelpers.js";
 import { RESPONSES_EVENT } from "../translator/schema/streamEvents.js";
 
 // Terminal usage, keeping the cached/reasoning breakdowns the totals come with.
@@ -105,6 +106,7 @@ export async function convertResponsesStreamToJson(stream) {
 
   const reader = stream.getReader();
   const decoder = new TextDecoder();
+  const toLineFeeds = createSseLineEndingNormalizer();
   let buffer = "";
 
   const state = {
@@ -120,7 +122,7 @@ export async function convertResponsesStreamToJson(stream) {
       const { done, value } = await readResponsesJsonChunk(reader);
       if (done) break;
 
-      buffer += decoder.decode(value, { stream: true });
+      buffer += toLineFeeds(decoder.decode(value, { stream: true }));
       const messages = buffer.split("\n\n");
       buffer = messages.pop() || "";
 

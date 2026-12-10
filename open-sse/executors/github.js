@@ -6,7 +6,7 @@ import { openaiToOpenAIResponsesRequest } from "../translator/request/openai-res
 import { openaiResponsesToOpenAIResponse } from "../translator/response/openai-responses.js";
 import { initState, translateRequest, translateResponse } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
-import { parseSSELine, formatSSE } from "../utils/streamHelpers.js";
+import { parseSSELine, formatSSE, createSseLineEndingNormalizer } from "../utils/streamHelpers.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { stripUnsupportedParams } from "../translator/concerns/paramSupport.js";
 import { SSE_DONE } from "../utils/sseConstants.js";
@@ -187,11 +187,12 @@ export class GithubExecutor extends BaseExecutor {
     state.model = model;
 
     const decoder = new TextDecoder();
+    const toLineFeeds = createSseLineEndingNormalizer();
     let buffer = "";
 
     const transformStream = new TransformStream({
       async transform(chunk, controller) {
-        buffer += decoder.decode(chunk, { stream: true });
+        buffer += toLineFeeds(decoder.decode(chunk, { stream: true }));
         const lines = buffer.split("\n");
 
         buffer = lines.pop() || "";

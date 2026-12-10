@@ -1,4 +1,5 @@
 // Codex OAuth image generation: native Images API for GPT Image, Responses SSE for edits.
+import { createSseLineEndingNormalizer } from "../../utils/streamHelpers.js";
 import { randomUUID } from "node:crypto";
 import { nowSec } from "./_base.js";
 import { PROVIDERS } from "../../config/providers.js";
@@ -191,6 +192,7 @@ function nativeImageSseResponse(result) {
 async function parseStream(response, log, callbacks = {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
+  const toLineFeeds = createSseLineEndingNormalizer();
   let buffer = "";
   let imageB64 = null;
   let upstreamError = null;
@@ -205,7 +207,7 @@ async function parseStream(response, log, callbacks = {}) {
       const { done, value } = await reader.read();
       if (done) break;
       bytesReceived += value?.byteLength || 0;
-      buffer += decoder.decode(value, { stream: true });
+      buffer += toLineFeeds(decoder.decode(value, { stream: true }));
 
       let sepIdx;
       while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {

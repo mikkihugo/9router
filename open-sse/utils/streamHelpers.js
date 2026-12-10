@@ -6,6 +6,19 @@ import { SSE_DONE } from "./sseConstants.js";
 const sharedEncoder = new TextEncoder();
 const GEMINI_FAMILY_FORMATS = new Set([FORMATS.GEMINI, FORMATS.GEMINI_CLI, FORMATS.ANTIGRAVITY, FORMATS.VERTEX]);
 
+// SSE lines end in CRLF, LF or CR. One per stream: returns a function that turns
+// all three into LF, including a CRLF pair cut between two reads. A CR ends its
+// line at once, so a stream that stops there is not held back.
+export function createSseLineEndingNormalizer() {
+  let endedWithCr = false;
+  return (text) => {
+    if (!text) return text;
+    const rest = endedWithCr && text.startsWith("\n") ? text.slice(1) : text;
+    endedWithCr = text.endsWith("\r");
+    return rest.replace(/\r\n?/g, "\n");
+  };
+}
+
 // Parse SSE data line
 export function parseSSELine(line, format = null) {
   if (!line) return null;
