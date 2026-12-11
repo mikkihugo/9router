@@ -135,6 +135,12 @@
 - **Dashboard**: persist the chosen language in the browser and fall back to the cookie, then English.
 - **Build**: re-export `getCodexUsage` so the CLI build resolves the import used by Codex quota recovery.
 
+# Unreleased
+
+## Features
+
+- **Droid**: Copy Factory Enterprise model JSON from selected chat combos in CLI Tools → Droid → Enterprise Config. Choose each new model’s protocol and set `NINEROUTER_API_KEY` on each Droid host. Optionally paste the current Raw Configuration to preview an add-only merge. Review and save in Factory; the dashboard never applies the org draft.
+
 # v0.5.123 (2026-11-22)
 
 ## Features
