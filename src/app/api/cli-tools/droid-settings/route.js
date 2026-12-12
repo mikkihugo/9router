@@ -6,6 +6,8 @@ import { promisify } from "util";
 import fs from "fs/promises";
 import path from "path";
 import os from "os";
+import { buildDroidModelEntries, DroidSettingsError, editDroidSettings, is9RouterModelId, parseDroidSettings } from "./droidSettingsDocument";
+import { readDroidSettingsFile, updateDroidSettingsFile } from "./droidSettingsFile";
 
 const execAsync = promisify(exec);
 
@@ -35,13 +37,10 @@ const checkDroidInstalled = async () => {
 // Read current settings.json
 const readSettings = async () => {
   try {
-    const settingsPath = getDroidSettingsPath();
-    const content = await fs.readFile(settingsPath, "utf-8");
-    // Tolerate JSONC (trailing commas) and treat unparseable files as "no config"
-    // rather than throwing a 500 that the UI misreads as "tool not installed".
-    const stripped = content.replace(/,(\s*[}\]])/g, "$1");
-    return JSON.parse(stripped);
-  } catch (error) {
+    const file = await readDroidSettingsFile(getDroidSettingsPath());
+    return file ? parseDroidSettings(file.text) : null;
+  } catch {
+    // Keep the installed-status response independent of a readable config.
     return null;
   }
 };
@@ -49,8 +48,16 @@ const readSettings = async () => {
 // Check if settings has 9Router customModels
 const has9RouterConfig = (settings) => {
   if (!settings || !settings.customModels) return false;
-  return settings.customModels.some(m => m.id?.startsWith("custom:9Router"));
+  return settings.customModels.some(m => is9RouterModelId(m.id));
 };
+
+function writeFailure(error, operation) {
+  if (error instanceof DroidSettingsError) {
+    return NextResponse.json({ error: error.message }, { status: 409 });
+  }
+  console.error(`Error during Droid settings ${operation}:`, error.code || error.name);
+  return NextResponse.json({ error: `Failed to ${operation} droid settings` }, { status: 500 });
+}
 
 // GET - Check droid CLI and read current settings
 export async function GET() {
@@ -84,81 +91,16 @@ export async function GET() {
 // Also accepts `activeModel` to set which model is active/primary
 export async function POST(request) {
   try {
-    const { baseUrl, apiKey, model, models, activeModel } = await request.json();
-    
-    // Accept either `models` (array) or `model` (string, legacy)
-    const modelsArray = Array.isArray(models) ? models.slice() : (typeof model === "string" ? [model] : []);
-    
-    if (!baseUrl || modelsArray.length === 0) {
+    const input = await request.json();
+    const selection = input && buildDroidModelEntries(input);
+    if (!selection) {
       return NextResponse.json({ error: "baseUrl and at least one model are required" }, { status: 400 });
     }
 
-    const droidDir = getDroidDir();
     const settingsPath = getDroidSettingsPath();
-
-    // Ensure directory exists
-    await fs.mkdir(droidDir, { recursive: true });
-
-    // Read existing settings or create new
-    let settings = {};
-    try {
-      const existingSettings = await fs.readFile(settingsPath, "utf-8");
-      settings = JSON.parse(existingSettings);
-    } catch { /* No existing settings */ }
-
-    // Ensure customModels array exists
-    if (!settings.customModels) {
-      settings.customModels = [];
-    }
-
-    // Remove all existing 9Router configs
-    settings.customModels = settings.customModels.filter(m => !m.id?.startsWith("custom:9Router"));
-
-    // Normalize baseUrl to ensure /v1 suffix
-    const normalizedBaseUrl = baseUrl.endsWith("/v1") ? baseUrl : `${baseUrl}/v1`;
-    const keyToUse = apiKey || "your_api_key";
-
-    // Determine active model: prefer explicit activeModel, else first of modelsArray
-    // If activeModel is explicitly empty string, no model will be set as default
-    let defaultIndex = 0;
-    if (typeof activeModel === "string") {
-      if (activeModel === "") {
-        defaultIndex = -1; // signal: don't set a default
-      } else {
-        const idx = modelsArray.indexOf(activeModel);
-        defaultIndex = idx >= 0 ? idx : 0;
-      }
-    }
-
-    // Add entries for all requested models
-    // The first one (index 0) will be the default if defaultIndex >= 0
-    for (let i = 0; i < modelsArray.length; i++) {
-      const m = modelsArray[i];
-      if (!m || typeof m !== "string") continue;
-      settings.customModels.push({
-        model: m,
-        id: `custom:9Router-${i}`,
-        index: i,
-        baseUrl: normalizedBaseUrl,
-        apiKey: keyToUse,
-        displayName: m,
-        maxOutputTokens: 131072,
-        noImageSupport: false,
-        provider: "openai",
-      });
-    }
-
-    // Set default model if applicable
-    if (defaultIndex >= 0 && settings.customModels[defaultIndex]) {
-      // Reorder so the default comes first
-      const [defaultEntry] = settings.customModels.splice(defaultIndex, 1);
-      settings.customModels.unshift({ ...defaultEntry, index: 0 });
-      // Re-index the rest
-      settings.customModels.forEach((m, i) => { m.index = i; });
-    }
-
-    // Write settings
-    await fs.writeFile(settingsPath, JSON.stringify(settings, null, 2));
+    await updateDroidSettingsFile(settingsPath, (text) =>
+      editDroidSettings(text ?? "{}", selection.entries, selection.promoteFirst)
+    );
 
     return NextResponse.json({
       success: true,
@@ -166,50 +108,22 @@ export async function POST(request) {
       settingsPath,
     });
   } catch (error) {
-    console.log("Error updating droid settings:", error);
-    return NextResponse.json({ error: "Failed to update droid settings" }, { status: 500 });
+    return writeFailure(error, "update");
   }
 }
 
 // DELETE - Remove 9Router customModels only (keep other settings)
 export async function DELETE() {
   try {
-    const settingsPath = getDroidSettingsPath();
-
-    // Read existing settings
-    let settings = {};
-    try {
-      const existingSettings = await fs.readFile(settingsPath, "utf-8");
-      settings = JSON.parse(existingSettings);
-    } catch (error) {
-      if (error.code === "ENOENT") {
-        return NextResponse.json({
-          success: true,
-          message: "No settings file to reset",
-        });
-      }
-      throw error;
-    }
-
-    // Remove 9Router customModels
-    if (settings.customModels) {
-      settings.customModels = settings.customModels.filter(m => !m.id?.startsWith("custom:9Router"));
-      
-      // Remove customModels array if empty
-      if (settings.customModels.length === 0) {
-        delete settings.customModels;
-      }
-    }
-
-    // Write updated settings
-    await fs.writeFile(settingsPath, JSON.stringify(settings, null, 2));
+    const { existed } = await updateDroidSettingsFile(getDroidSettingsPath(), (text) =>
+      text === null ? null : editDroidSettings(text)
+    );
 
     return NextResponse.json({
       success: true,
-      message: "9Router settings removed successfully",
+      message: existed ? "9Router settings removed successfully" : "No settings file to reset",
     });
   } catch (error) {
-    console.log("Error resetting droid settings:", error);
-    return NextResponse.json({ error: "Failed to reset droid settings" }, { status: 500 });
+    return writeFailure(error, "reset");
   }
 }

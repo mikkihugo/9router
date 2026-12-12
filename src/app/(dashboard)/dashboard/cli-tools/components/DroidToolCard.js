@@ -7,6 +7,7 @@ import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint } from "./cliEndpointPresets";
 import ApiKeySelect from "./ApiKeySelect";
 import { matchKnownEndpoint } from "./cliEndpointMatch";
+import DroidEnterpriseExport from "./DroidEnterpriseExport";
 
 const CLOUD_URL = process.env.NEXT_PUBLIC_CLOUD_URL;
 
@@ -36,6 +37,7 @@ export default function DroidToolCard({
   const [modalOpen, setModalOpen] = useState(false);
   const [modelAliases, setModelAliases] = useState({});
   const [showManualConfigModal, setShowManualConfigModal] = useState(false);
+  const [showEnterpriseExport, setShowEnterpriseExport] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const hasInitializedModel = useRef(false);
@@ -246,6 +248,15 @@ export default function DroidToolCard({
 
       {isExpanded && (
         <div className="mt-4 pt-4 border-t border-border flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-bg-secondary p-3">
+            <div>
+              <p className="text-sm font-medium">Factory Enterprise</p>
+              <p className="text-xs text-text-muted">Prepare org model configuration without applying personal settings.</p>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => setShowEnterpriseExport(true)}>
+              Enterprise Config
+            </Button>
+          </div>
           {checkingDroid && (
             <div className="flex items-center gap-2 text-text-muted">
               <span className="material-symbols-outlined animate-spin">progress_activity</span>
@@ -412,6 +423,9 @@ export default function DroidToolCard({
         title="Factory Droid - Manual Configuration"
         configs={getManualConfigs()}
       />
+      {showEnterpriseExport && (
+        <DroidEnterpriseExport baseUrl={baseUrl} onClose={() => setShowEnterpriseExport(false)} />
+      )}
     </Card>
   );
 }
