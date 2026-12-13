@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import minimaxProvider from "../providers/registry/minimax.js";
+import { FORMATS } from "../translator/formats.js";
 
 const TTL_MS = 10 * 60 * 1000;
 const MAX_ACCOUNTS = 128;
@@ -15,8 +16,9 @@ async function fetchModels(url, headers, fetchImpl) {
     if (!response.ok) return null;
     const { data } = await response.json();
     if (!Array.isArray(data)) return null;
-    const models = data.filter((m) => typeof m?.id === "string" && m.id.trim());
-    return models.length ? models : null;
+    // An empty successful list is an answer: it replaces the cached list so a
+    // removed model stops being offered and routed.
+    return data.filter((m) => typeof m?.id === "string" && m.id.trim());
   } catch {
     return null;
   }
@@ -43,8 +45,16 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch) {
       anthropic: anthropic ?? previous?.lists?.anthropic,
     };
     const names = new Map();
-    for (const model of [...(lists.openai ?? []), ...(lists.anthropic ?? [])]) {
-      names.set(model.id, model.display_name || names.get(model.id) || model.id);
+    // Which wire formats advertise each model: chatCore routes a model that has
+    // no registry entry to an endpoint that lists it.
+    const formatsById = new Map();
+    for (const [format, models] of [[FORMATS.OPENAI, lists.openai], [FORMATS.CLAUDE, lists.anthropic]]) {
+      for (const model of models ?? []) {
+        names.set(model.id, model.display_name || names.get(model.id) || model.id);
+        const formats = formatsById.get(model.id) ?? new Set();
+        formats.add(format);
+        formatsById.set(model.id, formats);
+      }
     }
 
     // Keep statically declared service models and provide an offline fallback.
@@ -54,7 +64,7 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch) {
       const existing = byId.get(id);
       byId.set(id, { ...existing, id, name: name === id ? existing?.name || id : name });
     }
-    const result = names.size ? { models: [...byId.values()] } : null;
+    const result = lists.openai || lists.anthropic ? { models: [...byId.values()], formatsById } : null;
     cache.set(fingerprint, {
       result,
       lists,

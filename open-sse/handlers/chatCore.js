@@ -7,7 +7,8 @@ import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/for
 import { createStreamController } from "../utils/streamHandler.js";
 import { refreshWithRetry } from "../services/tokenRefresh.js";
 import { createRequestLogger } from "../utils/requestLogger.js";
-import { getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
+import { getModelMeta, getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
+import { resolveMiniMaxModels } from "../services/minimaxModels.js";
 import { PROVIDERS } from "../config/providers.js";
 import { createErrorResult, parseUpstreamError, formatProviderError } from "../utils/error.js";
 import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
@@ -86,13 +87,19 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   if (bypassResponse) return bypassResponse;
 
   const alias = PROVIDER_ID_TO_ALIAS[provider] || provider;
-  const modelTargetFormat = getModelTargetFormat(alias, model);
+  // A MiniMax model the registry does not list yet goes to an endpoint whose
+  // live catalog advertises it (Messages preferred when both do).
+  const discoveredFormats = provider === "minimax" && !getModelMeta(alias, model)
+    ? (await resolveMiniMaxModels(credentials))?.formatsById?.get(model)
+    : null;
+  const modelTargetFormat = getModelTargetFormat(alias, model) ||
+    (discoveredFormats?.has(FORMATS.CLAUDE) ? FORMATS.CLAUDE : discoveredFormats?.values().next().value);
   // Multi-endpoint providers: pick transport matching sourceFormat → zero translation.
   // Per-model guard: only use the transport when the model declares support for that
   // sourceFormat — opencode-go models differ in endpoint support (kimi/glm only do
   // /chat/completions), so without this guard a claude-format request would wrongly
   // route kimi to /messages.
-  const modelSupportedFormats = getModelSupportedFormats(alias, model);
+  const modelSupportedFormats = discoveredFormats ? [...discoveredFormats] : getModelSupportedFormats(alias, model);
   const matchingTransport = resolveTransport(provider, sourceFormat);
   const clientPathSuffix = matchingTransport?.clientPathSuffix;
   const runtimeTransport = clientPathSuffix && !clientRawRequest?.endpoint?.endsWith(clientPathSuffix)
