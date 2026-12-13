@@ -18,10 +18,15 @@
         installPhase = ''
           export BUN_INSTALL_CACHE_DIR="$TMPDIR/bun-cache"
           bun install --frozen-lockfile --ignore-scripts --linker=hoisted --backend=copyfile
-          mv node_modules "$out"
+          # Keep the directory named node_modules. Node resolves a package to its
+          # real store path and looks for siblings in an ancestor called
+          # node_modules; wreq-js loads @wreq-js/binding-linux-x64-gnu that way and
+          # fails with "Failed to load native module" when the tree sits at $out.
+          mkdir -p "$out"
+          mv node_modules "$out/node_modules"
         '';
         outputHashMode = "recursive";
-        outputHash = "sha256-jDC0QziA79Hms/i/UQodX2a7UnxUzyw7zFJXCoZXiIo=";
+        outputHash = "sha256-E8ooj/2+dI3ke6huA8aGPDhsVXzNHgOYLsLoxQq/EKE=";
       };
       gateway = pkgs.stdenvNoCC.mkDerivation {
         pname = "9router-standalone";
@@ -39,7 +44,7 @@
         '';
         buildPhase = ''
           runHook preBuild
-          cp -r ${dependencies} node_modules
+          cp -r ${dependencies}/node_modules node_modules
           chmod -R u+w node_modules
           export NEXT_TELEMETRY_DISABLED=1
           export DATA_DIR="$TMPDIR/build-data"
@@ -54,7 +59,7 @@
           cp -a open-sse "$out/lib/9router/"
           mkdir -p "$out/lib/9router/src"
           cp -a src/mitm "$out/lib/9router/src/"
-          ln -s ${dependencies} "$out/lib/node_modules"
+          ln -s ${dependencies}/node_modules "$out/lib/node_modules"
           makeWrapper ${pkgs.nodejs_26}/bin/node "$out/bin/9router-standalone" \
             --add-flags "$out/lib/9router/custom-server.js" \
             --set-default NODE_ENV production \
@@ -67,6 +72,10 @@
         installCheckPhase = ''
           runHook preInstallCheck
           export PORT=20128 HOSTNAME=127.0.0.1 DATA_DIR="$TMPDIR/check-data"
+          # The native TLS client must load from the shipped tree (OpenCode Free,
+          # Grok Web and the Claude TLS wire depend on it).
+          (cd "$out/lib/9router" && ${pkgs.nodejs_26}/bin/node --input-type=module \
+            -e 'const w = await import("wreq-js"); if (typeof w.createSession !== "function") throw new Error("wreq-js has no createSession");')
           "$out/bin/9router-standalone" > "$TMPDIR/9router.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT

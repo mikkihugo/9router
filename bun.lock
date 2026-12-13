@@ -1,5 +1,5 @@
 {
-  "lockfileVersion": 2,
+  "lockfileVersion": 3,
   "configVersion": 1,
   "workspaces": {
     "": {
@@ -22,7 +22,7 @@
         "material-symbols": "^0.44.6",
         "monaco-editor": "^0.57.0",
         "next": "^16.4.6",
-        "node-forge": "^1.4.3",
+        "node-forge": "^1.4.4",
         "node-machine-id": "^1.1.12",
         "open": "^11.0.0",
         "ora": "^9.1.0",
@@ -43,18 +43,22 @@
         "playwright-core": "^1.62.1",
         "postcss": "^8.5.6",
         "tailwindcss": "^4",
-        "wreq-js": "^3.2.0",
+        "wreq-js": "^3.3.0",
       },
       "optionalDependencies": {
         "@aws-sdk/credential-providers": "^3.1135.0",
         "ajv": "^8.17.1",
         "better-sqlite3": "^12.6.2",
-        "ws": "^8.18.0",
+        "ws": "^8.23.2",
       },
     },
   },
   "overrides": {
-    "dompurify": "^3.4.17",
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.12",
+    },
+    "cross-spawn": "^7.1.2",
+    "dompurify": "^3.5.1",
     "ip-address": "^10.7.4",
   },
   "packages": {
@@ -1264,7 +1268,7 @@
 
     "wreq-js": ["wreq-js@3.3.0", "", { "optionalDependencies": { "@wreq-js/binding-android-arm64": "3.3.0", "@wreq-js/binding-darwin-arm64": "3.3.0", "@wreq-js/binding-darwin-x64": "3.3.0", "@wreq-js/binding-linux-arm64-gnu": "3.3.0", "@wreq-js/binding-linux-arm64-musl": "3.3.0", "@wreq-js/binding-linux-x64-gnu": "3.3.0", "@wreq-js/binding-linux-x64-musl": "3.3.0", "@wreq-js/binding-win32-arm64-msvc": "3.3.0", "@wreq-js/binding-win32-x64-msvc": "3.3.0" } }, "sha512-mC8QPmEXPrW0ARQvT2WJgwrv9ISdOiAT/9KfoWcbFvvKaLWlI7NgrAmkAt3swPwCgVlCjD/O8XmQE+M56nM9jg=="],
 
-    "ws": ["ws@8.23.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="],
+    "ws": ["ws@8.23.2", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g=="],
 
     "wsl-utils": ["wsl-utils@1.0.1", "", { "dependencies": { "is-wsl": "^3.1.0", "powershell-utils": "^0.2.0" } }, "sha512-c16PKLIRxBYpR3jSWsdS7SFp0COm5SOQdiFjY818dYFHJbMGuLBszpF07LBWmOS1uzrHa9VGdynsEgoeKy0oOQ=="],
 
@@ -1312,7 +1316,7 @@
 
     "@typescript-eslint/eslint-plugin/ignore": ["ignore@7.0.17", "", {}, "sha512-0c3zcBRlWmcKhcIQWckzkYncJRv5HHB8O32wO/FcWL8DDXWDJgiEF6SX9ThbTv5h/eZ+xJK+VvDjjQ+cQJhp3Q=="],
 
-    "@typescript-eslint/typescript-estree/minimatch": ["minimatch@11.0.10", "", { "dependencies": { "@isaacs/nonrecursive-glob-match": "^1.1.0", "brace-expansion": "^5.0.12" } }, "sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw=="],
+    "@typescript-eslint/typescript-estree/minimatch": ["minimatch@11.0.13", "", { "dependencies": { "@isaacs/nonrecursive-glob-match": "^1.1.0", "brace-expansion": "^5.0.12" } }, "sha512-TWcAlkmh2ownNpGJH476QHAIPg4OOf/tp1RsGS6xsvdc9xmrhRvImOZamqTrcW6z22e/DAuMnGwGPS0loIE88w=="],
 
     "@typescript-eslint/typescript-estree/semver": ["semver@7.8.6", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw=="],
 
