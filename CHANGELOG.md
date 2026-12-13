@@ -1,3 +1,9 @@
+# Unreleased (fork)
+
+## Fixes
+- **MiniMax**: route a live-discovered model that has no registry entry to an endpoint whose catalog advertises it (Messages preferred), let an empty catalog answer replace a stale list, and show live MiniMax models in the dashboard picker.
+- **Nix**: keep the Bun dependency tree in a directory named `node_modules` so `wreq-js` finds `@wreq-js/binding-linux-x64-gnu`; the build now fails if `wreq-js` cannot load.
+
 # v0.6.2 (2026-12-13)
 
 ## Features
