@@ -1,6 +1,8 @@
 const CHAT_COMPLETIONS_URL = "https://api.x.ai/v1/chat/completions";
 const RESPONSES_URL = "https://api.x.ai/v1/responses";
 
+const ttsModel = { id: "grok-tts", name: "Grok Text to Speech", kind: "tts" };
+
 export default {
   id: "xai",
   priority: 280,
@@ -49,8 +51,24 @@ export default {
     },
     { id: "grok-2-image-1212", name: "Grok 2 Image", params: ["n","response_format"], kind: "image" },
     { id: "grok-imagine-video", name: "Grok Imagine Video", params: ["duration","aspect_ratio","resolution"], kind: "video" },
+    { id: "grok-voice-transcribe-2.0", name: "Grok Voice Transcribe 2.0", kind: "stt", params: ["language", "response_format", "timestamp_granularities", "format", "multichannel", "channels", "diarize", "keyterm", "filler_words", "vad_threshold", "redact", "show_redacted_text"] },
+    ttsModel,
   ],
-  serviceKinds: ["llm","imageToText","webSearch","image","video"],
+  serviceKinds: ["llm","imageToText","webSearch","image","video","stt","tts"],
+  ttsConfig: {
+    baseUrl: "https://api.x.ai/v1/tts",
+    authType: "apikey",
+    defaultModel: ttsModel.id,
+    defaultVoice: "eve",
+    models: [ttsModel],
+  },
+  sttConfig: {
+    baseUrl: "https://api.x.ai/v1/stt",
+    authType: "apikey",
+    authHeader: "bearer",
+    format: "xai-stt",
+    defaultModel: "grok-voice-transcribe-2.0",
+  },
   imageConfig: { baseUrl: "https://api.x.ai/v1/images/generations", bodyFields: ["model","prompt","n","response_format"] },
   // Async video jobs (POST returns { request_id }, GET polls until done/failed).
   // Docs: https://docs.x.ai/developers/rest-api-reference/inference/videos
