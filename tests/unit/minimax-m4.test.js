@@ -11,10 +11,12 @@ describe("MiniMax-M4 capabilities, thinking effort, and tool_addition handling",
       expect(apiCaps).toMatchObject({
         vision: true,
         reasoning: true,
-        thinkingFormat: "minimax",
+        // Upstream 7bf4dac6 owns the API-key M4 entry: published 262144 output
+        // cap and adaptive thinking with output_config.effort.
+        thinkingFormat: "claude-adaptive",
         thinkingCanDisable: false,
         contextWindow: 1_000_000,
-        maxOutput: 131072,
+        maxOutput: 262144,
       });
     }
 
@@ -34,13 +36,14 @@ describe("MiniMax-M4 capabilities, thinking effort, and tool_addition handling",
   it("forwards thinking effort for MiniMax-M4 and M3.1 on OpenAI and Claude transports", () => {
     const openaiBody = { model: "MiniMax-M4", reasoning_effort: "medium" };
     applyThinking("openai", "MiniMax-M4", openaiBody, "minimax", { mode: "level", level: "medium" });
-    expect(openaiBody.thinking).toEqual({ type: "adaptive" });
+    // claude-adaptive leaves thinking on MiniMax's adaptive default and keeps the effort.
+    expect(openaiBody.thinking).toBeUndefined();
     expect(openaiBody.reasoning_effort).toBe("medium");
     expect(openaiBody.output_config).toBeUndefined();
 
     const claudeBody = { model: "MiniMax-M4" };
     applyThinking("claude", "MiniMax-M4", claudeBody, "minimax", { mode: "auto" });
-    expect(claudeBody.thinking).toEqual({ type: "adaptive" });
+    expect(claudeBody.thinking).toBeUndefined();
     expect(claudeBody.output_config).toEqual({ effort: "high" });
 
     const noneBody = { model: "MiniMax-M3.1-Flash" };

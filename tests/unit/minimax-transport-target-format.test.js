@@ -5,7 +5,7 @@
  * an OpenAI -> Claude translation.
  * Regression: https://github.com/decolua/9router/issues/3418
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   executeMock,
@@ -134,6 +134,31 @@ function makeOptions(body) {
 }
 
 describe("MiniMax-M3 multi-transport routing", () => {
+  let handleChatCore;
+  beforeAll(async () => {
+    ({ handleChatCore } = await import("../../open-sse/handlers/chatCore.js"));
+  }, 90_000);
+
+  it("uses the endpoint that advertised a dynamically discovered model", async () => {
+    const fetchCatalog = vi.fn(async (url) => Response.json({
+      data: [{ id: url.includes("/anthropic/") ? "MiniMax-Messages-Only" : "MiniMax-Chat-Only" }],
+    }));
+    vi.stubGlobal("fetch", fetchCatalog);
+    try {
+      for (const [model, sourceFormatOverride, format] of [
+        ["MiniMax-Messages-Only", "openai", "claude"],
+        ["MiniMax-Chat-Only", "claude", "openai"],
+      ]) {
+        const options = makeOptions({ stream: false, messages: [{ role: "user", content: "Hi" }] });
+        await handleChatCore({ ...options, modelInfo: { provider: "minimax", model }, sourceFormatOverride });
+        expect(executeMock.mock.lastCall?.[0].credentials.runtimeTransport.format).toBe(format);
+      }
+      expect(fetchCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   beforeEach(() => {
     executeMock.mockReset();
     translateRequestMock.mockClear();
@@ -163,7 +188,6 @@ describe("MiniMax-M3 multi-transport routing", () => {
       }],
     };
 
-    const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
     await handleChatCore(makeOptions(body));
 
     expect(translateRequestMock).toHaveBeenCalledWith(
