@@ -7,6 +7,8 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       rootPackageVersion = (builtins.fromJSON (builtins.readFile ./package.json)).version;
+      # npm names the tarball after the CLI package, which is versioned separately.
+      cliPackageVersion = (builtins.fromJSON (builtins.readFile ./cli/package.json)).version;
       dependencies = pkgs.stdenvNoCC.mkDerivation {
         name = "9router-bun-dependencies";
         src = pkgs.lib.fileset.toSource {
@@ -154,14 +156,18 @@
           runHook preInstallCheck
           unpacked="$TMPDIR/unpacked"
           mkdir -p "$unpacked"
-          tar -xzf "$out/9router-${version}.tgz" -C "$unpacked"
+          tar -xzf "$out/9router-${cliPackageVersion}.tgz" -C "$unpacked"
           test -f "$unpacked/package/cli.js"
           echo "cli.js: $(wc -c < "$unpacked/package/cli.js") bytes"
+          for runtime_file in server.js custom-server.js; do
+            test -f "$unpacked/package/app/$runtime_file"
+            echo "standalone runtime: app/$runtime_file"
+          done
           packed_name=$(node -p 'require(process.argv[1]).name' "$unpacked/package/package.json")
           packed_version=$(node -p 'require(process.argv[1]).version' "$unpacked/package/package.json")
           echo "package.json: name=$packed_name version=$packed_version"
           test "$packed_name" = 9router
-          test "$packed_version" = "${version}"
+          test "$packed_version" = "${cliPackageVersion}"
           for artifact in app/api/v1/chat/completions/route.js app/api/v1/messages/route.js; do
             test -f "$unpacked/package/app/.next-cli-build/server/$artifact"
             echo "Next server artifact: $artifact"
