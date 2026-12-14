@@ -6,6 +6,7 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
+      rootPackageVersion = (builtins.fromJSON (builtins.readFile ./package.json)).version;
       dependencies = pkgs.stdenvNoCC.mkDerivation {
         name = "9router-bun-dependencies";
         src = pkgs.lib.fileset.toSource {
@@ -28,20 +29,45 @@
         outputHashMode = "recursive";
         outputHash = "sha256-E8ooj/2+dI3ke6huA8aGPDhsVXzNHgOYLsLoxQq/EKE=";
       };
+      cliDependencies = pkgs.stdenvNoCC.mkDerivation {
+        name = "9router-cli-dependencies";
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = ./cli/package.json;
+        };
+        nativeBuildInputs = [ pkgs.bun ];
+        dontBuild = true;
+        dontFixup = true;
+        installPhase = ''
+          export BUN_INSTALL_CACHE_DIR="$TMPDIR/bun-cache"
+          cd cli
+          # --ignore-scripts: esbuild resolves its binary from the @esbuild/linux-x64
+          # optional dependency, so its install script is not needed.
+          bun install --ignore-scripts --linker=hoisted --backend=copyfile
+          # Keep the directory named node_modules. buildMitm.js requires esbuild from
+          # cli/scripts; Node follows cli/node_modules to this real store path and looks
+          # for the package's siblings in an ancestor called node_modules.
+          mkdir -p "$out"
+          mv node_modules "$out/node_modules"
+        '';
+        outputHashMode = "recursive";
+        outputHash = "sha256-Wx5EiZshItO0GxnEni2hJ3/0QKUSa6BfC14dKrWkJeI=";
+      };
+      interFontPostPatch = ''
+        font=$(find ${pkgs.inter}/share/fonts -name InterVariable.ttf -print -quit)
+        test -n "$font"
+        cp "$font" src/app/InterVariable.ttf
+        substituteInPlace src/app/layout.js \
+          --replace-fail 'import { Inter } from "next/font/google";' 'import Inter from "next/font/local";' \
+          --replace-fail 'subsets: ["latin"],' 'src: "./InterVariable.ttf", weight: "100 900",'
+      '';
       gateway = pkgs.stdenvNoCC.mkDerivation {
         pname = "9router-standalone";
-        version = (builtins.fromJSON (builtins.readFile ./package.json)).version;
+        version = rootPackageVersion;
         src = self;
         nativeBuildInputs = [ pkgs.bun pkgs.nodejs_26 pkgs.makeWrapper pkgs.curl ];
         dontStrip = true;
-        postPatch = ''
-          font=$(find ${pkgs.inter}/share/fonts -name InterVariable.ttf -print -quit)
-          test -n "$font"
-          cp "$font" src/app/InterVariable.ttf
-          substituteInPlace src/app/layout.js \
-            --replace-fail 'import { Inter } from "next/font/google";' 'import Inter from "next/font/local";' \
-            --replace-fail 'subsets: ["latin"],' 'src: "./InterVariable.ttf", weight: "100 900",'
-        '';
+        postPatch = interFontPostPatch;
         buildPhase = ''
           runHook preBuild
           cp -r ${dependencies}/node_modules node_modules
@@ -94,8 +120,67 @@
           exit 1
         '';
       };
+      npmCli = pkgs.stdenvNoCC.mkDerivation rec {
+        name = "9router-npm-cli";
+        version = rootPackageVersion;
+        src = self;
+        nativeBuildInputs = [ pkgs.nodejs_22 ];
+        postPatch = interFontPostPatch;
+        buildPhase = ''
+          runHook preBuild
+          cp -r ${dependencies}/node_modules node_modules
+          chmod -R u+w node_modules
+          ln -s ${cliDependencies}/node_modules cli/node_modules
+          # The sandbox has no network: Next telemetry, the npm update notifier
+          # and the npm registry are all off.
+          export NEXT_TELEMETRY_DISABLED=1
+          export NPM_CONFIG_UPDATE_NOTIFIER=false
+          export NPM_CONFIG_OFFLINE=true
+          export DATA_DIR="$TMPDIR/build-data"
+          export HOME="$TMPDIR/home"
+          mkdir -p "$HOME"
+          node cli/scripts/build-cli.js
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+          mkdir -p "$out"
+          # npm pack runs no install scripts, so hooks/postinstall.js stays out of the build.
+          (cd cli && npm pack --pack-destination "$out")
+          runHook postInstall
+        '';
+        doInstallCheck = true;
+        installCheckPhase = ''
+          runHook preInstallCheck
+          unpacked="$TMPDIR/unpacked"
+          mkdir -p "$unpacked"
+          tar -xzf "$out/9router-${version}.tgz" -C "$unpacked"
+          test -f "$unpacked/package/cli.js"
+          echo "cli.js: $(wc -c < "$unpacked/package/cli.js") bytes"
+          packed_name=$(node -p 'require(process.argv[1]).name' "$unpacked/package/package.json")
+          packed_version=$(node -p 'require(process.argv[1]).version' "$unpacked/package/package.json")
+          echo "package.json: name=$packed_name version=$packed_version"
+          test "$packed_name" = 9router
+          test "$packed_version" = "${version}"
+          for artifact in app/api/v1/chat/completions/route.js app/api/v1/messages/route.js; do
+            test -f "$unpacked/package/app/.next-cli-build/server/$artifact"
+            echo "Next server artifact: $artifact"
+          done
+          mitm_bundle="$unpacked/package/app/src/mitm/server.js"
+          test -f "$mitm_bundle"
+          echo "MITM bundle: $(wc -c < "$mitm_bundle") bytes"
+          for marker in tool_addition ollama-cloud; do
+            matches=$(grep -rl -- "$marker" "$unpacked/package/app/.next-cli-build/server" | wc -l || true)
+            echo "$marker: $matches server file(s)"
+            test "$matches" -gt 0
+          done
+          runHook postInstallCheck
+        '';
+      };
     in {
       packages.${system}.default = gateway;
       hydraJobs.gateway = gateway;
+      hydraJobs.npm-cli = npmCli;
+      inherit cliDependencies;
     };
 }
