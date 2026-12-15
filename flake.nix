@@ -141,6 +141,18 @@
           export DATA_DIR="$TMPDIR/build-data"
           export HOME="$TMPDIR/home"
           mkdir -p "$HOME"
+          # The sandbox has no /usr/bin/env, so the `#!/usr/bin/env node` shims
+          # npm executes cannot start. Replace each such shim with a shell
+          # wrapper that runs the same file with the interpreter from PATH;
+          # the package files themselves stay untouched.
+          for shim in node_modules/.bin/* cli/node_modules/.bin/*; do
+            [ -L "$shim" ] || continue
+            target=$(readlink -f "$shim")
+            [ "$(head -c 19 "$target")" = '#!/usr/bin/env node' ] || continue
+            rm "$shim"
+            printf '#!/bin/sh\nexec node "%s" "$@"\n' "$target" > "$shim"
+            chmod +x "$shim"
+          done
           node cli/scripts/build-cli.js
           runHook postBuild
         '';
@@ -180,6 +192,11 @@
             echo "$marker: $matches server file(s)"
             test "$matches" -gt 0
           done
+          # The shim wrappers above point at the build directory; none may ship.
+          if grep -rq -- "$NIX_BUILD_TOP/source/node_modules" "$unpacked/package"; then
+            echo "build directory path leaked into the package"
+            exit 1
+          fi
           runHook postInstallCheck
         '';
       };
