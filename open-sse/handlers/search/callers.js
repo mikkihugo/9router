@@ -480,6 +480,7 @@ const BUILDERS = {
   "xquik": buildXquikRequest,
   "tinyfish": buildTinyfishRequest,
   "ollama-search": buildOllamaSearchRequest,
+  "ollama": buildOllamaSearchRequest,
   "glm": buildGlmSearchRequest,
 };
 

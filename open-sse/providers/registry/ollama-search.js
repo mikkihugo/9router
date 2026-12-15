@@ -1,3 +1,18 @@
+// One key, chat + search: the `ollama` chat provider imports this config too.
+export const OLLAMA_WEB_SEARCH_CONFIG = {
+  baseUrl: "https://ollama.com/api/web_search",
+  method: "POST",
+  authType: "apikey",
+  authHeader: "bearer",
+  costPerQuery: 0,
+  freeMonthlyQuota: 1000,
+  searchTypes: ["web"],
+  defaultMaxResults: 5,
+  maxMaxResults: 10,
+  timeoutMs: 10000,
+  cacheTTLMs: 300000,
+};
+
 export default {
   id: "ollama-search",
   alias: "ollama-search",
@@ -19,17 +34,5 @@ export default {
   // Credential fallback: reuses the API key registered under the `ollama`
   // chat provider — one key, chat + search.
   credentialFallback: "ollama",
-  searchConfig: {
-    baseUrl: "https://ollama.com/api/web_search",
-    method: "POST",
-    authType: "apikey",
-    authHeader: "bearer",
-    costPerQuery: 0,
-    freeMonthlyQuota: 1000,
-    searchTypes: ["web"],
-    defaultMaxResults: 5,
-    maxMaxResults: 10,
-    timeoutMs: 10000,
-    cacheTTLMs: 300000,
-  },
+  searchConfig: OLLAMA_WEB_SEARCH_CONFIG,
 };
