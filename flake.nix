@@ -144,11 +144,13 @@
           # The sandbox has no /usr/bin/env, so the `#!/usr/bin/env node` shims
           # npm executes cannot start. Replace each such shim with a shell
           # wrapper that runs the same file with the interpreter from PATH;
-          # the package files themselves stay untouched.
-          for shim in node_modules/.bin/* cli/node_modules/.bin/*; do
+          # the package files themselves stay untouched. Only the root tree is
+          # wrapped: cli/node_modules is the read-only store path, and the CLI
+          # build uses the esbuild module, not its shim.
+          for shim in node_modules/.bin/*; do
             [ -L "$shim" ] || continue
             target=$(readlink -f "$shim")
-            [ "$(head -c 19 "$target")" = '#!/usr/bin/env node' ] || continue
+            [ "$(head -c 19 "$target" | tr -d '\0')" = '#!/usr/bin/env node' ] || continue
             rm "$shim"
             printf '#!/bin/sh\nexec node "%s" "$@"\n' "$target" > "$shim"
             chmod +x "$shim"
