@@ -266,11 +266,11 @@ function normalizeXquik(data, _query, _searchType) {
   };
 }
 
-function normalizeOllamaSearch(data, _query, _searchType) {
+function normalizeOllamaSearch(data, _query, _searchType, providerId = "ollama-search") {
   const now = new Date().toISOString();
   const items = Array.isArray(data?.results) ? data.results : (Array.isArray(data) ? data : []);
   const results = items.map((item, idx) =>
-    makeResult("ollama-search", {
+    makeResult(providerId, {
       title: item.title,
       url: item.url,
       snippet: item.content || item.snippet || "",
@@ -323,6 +323,7 @@ const NORMALIZERS = {
   "xquik": normalizeXquik,
   "tinyfish": normalizeTinyfish,
   "ollama-search": normalizeOllamaSearch,
+  "ollama": (data, query, searchType) => normalizeOllamaSearch(data, query, searchType, "ollama"),
   "glm": normalizeGlmSearch,
 };
 

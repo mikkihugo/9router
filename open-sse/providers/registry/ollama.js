@@ -1,3 +1,5 @@
+import { OLLAMA_WEB_SEARCH_CONFIG } from "./ollama-search.js";
+
 export default {
   id: "ollama",
   priority: 30,
@@ -71,7 +73,11 @@ export default {
     { id: "gemma4:31b", name: "Gemma4 31B" },
     { id: "clef:27b", name: "Clef 27B", kind: "systemone" },
   ],
-  serviceKinds: ["llm", "webFetch", "systemone"],
+  serviceKinds: ["llm", "webFetch", "systemone", "webSearch"],
+  // Same Ollama web_search API as the ollama-search entry, served by this
+  // connection's key, like MiniMax, Kimi and xAI serve search from their
+  // chat provider.
+  searchConfig: { ...OLLAMA_WEB_SEARCH_CONFIG },
   systemoneConfig: {
     baseUrl: "https://ollama.com/v1/systemone",
     authType: "apikey",
