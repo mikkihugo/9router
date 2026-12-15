@@ -195,8 +195,12 @@
             test "$matches" -gt 0
           done
           # The shim wrappers above point at the build directory; none may ship.
-          if grep -rq -- "$NIX_BUILD_TOP/source/node_modules" "$unpacked/package"; then
-            echo "build directory path leaked into the package"
+          # Match the wrapper body itself, not the bare path, which build
+          # metadata may legitimately record.
+          leaked=$(grep -rl -- "exec node \"$NIX_BUILD_TOP" "$unpacked/package" || true)
+          if [ -n "$leaked" ]; then
+            echo "shim wrapper leaked into the package:"
+            echo "$leaked"
             exit 1
           fi
           runHook postInstallCheck
