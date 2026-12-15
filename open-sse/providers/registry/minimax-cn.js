@@ -55,6 +55,7 @@ export default {
     },
   ],
   models: [
+    { id: "MiniMax-M3.1-Flash", name: "MiniMax M3.1 Flash" },
     { id: "MiniMax-M4", name: "MiniMax M4" },
     { id: "MiniMax-M3", name: "MiniMax M3", targetFormat: "claude" },
     { id: "MiniMax-M4", name: "MiniMax M4", targetFormat: "claude" },
