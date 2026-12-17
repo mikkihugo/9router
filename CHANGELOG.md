@@ -1,5 +1,8 @@
 # Unreleased (fork)
 
+## Features
+- **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only `grok-4.20-multi-agent-0309` on Responses.
+
 ## Fixes
 - **MiniMax**: route a live-discovered model that has no registry entry to an endpoint whose catalog advertises it (Messages preferred), let an empty catalog answer replace a stale list, and show live MiniMax models in the dashboard picker.
 - **Nix**: keep the Bun dependency tree in a directory named `node_modules` so `wreq-js` finds `@wreq-js/binding-linux-x64-gnu`; the build now fails if `wreq-js` cannot load.

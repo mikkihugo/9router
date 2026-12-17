@@ -11,6 +11,7 @@ import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
+import { resolveXaiModels, mergeCuratedXaiModels } from "open-sse/services/xaiModels.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
@@ -379,7 +380,47 @@ const PROVIDER_MODELS_CONFIG = {
   // OpenAI-compatible API key providers
   deepseek: createOpenAIModelsConfig("https://api.deepseek.com/models"),
   groq: createOpenAIModelsConfig("https://api.groq.com/openai/v1/models"),
-  xai: createOpenAIModelsConfig("https://api.x.ai/v1/models"),
+  // xAI: the live catalog carries the context window, the other ids xAI accepts
+  // for a model, its effort values and its list prices (services/xaiModels.js).
+  // The generic OpenAI-style config cannot serve it: it never refreshes a
+  // rejected OAuth token and answers an upstream refusal with an error instead
+  // of a catalog. The curated entries fill the kinds the live catalog does not
+  // serve (stt/tts, media) and are the fallback when the fetch fails.
+  xai: {
+    customResolver: async (connection) => {
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      const result = await resolveXaiModels({
+        accessToken: connection.accessToken,
+        apiKey: connection.apiKey,
+        refreshToken: connection.refreshToken,
+        providerSpecificData: connection.providerSpecificData || {},
+      }, {
+        log: console,
+        // The dashboard asks on demand and must see the current catalog.
+        forceRefresh: true,
+        proxyOptions: {
+          connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+          connectionProxyUrl: proxy.connectionProxyUrl || "",
+          connectionNoProxy: proxy.connectionNoProxy || "",
+          vercelRelayUrl: proxy.vercelRelayUrl || "",
+          strictProxy: proxy.strictProxy === true,
+        },
+        onCredentialsRefreshed: async (refreshed) => {
+          await updateProviderCredentials(connection.id, {
+            ...refreshed,
+            existingProviderSpecificData: connection.providerSpecificData || {},
+          });
+        },
+      });
+      if (result.models.length) {
+        return { models: mergeCuratedXaiModels(result.models, getStaticProviderModels("xai")) };
+      }
+      return {
+        models: getStaticProviderModels("xai"),
+        warning: result.warning || "xAI returned no live models; using static catalog.",
+      };
+    },
+  },
   mistral: createOpenAIModelsConfig("https://api.mistral.ai/v1/models"),
   perplexity: createOpenAIModelsConfig("https://api.perplexity.ai/v1/models"),
   "perplexity-agent": createOpenAIModelsConfig("https://api.perplexity.ai/v1/models"),
