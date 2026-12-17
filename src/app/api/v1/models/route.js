@@ -16,6 +16,7 @@ import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoder
 import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels, resolveClineModels } from "open-sse/services/clinepassModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
+import { resolveXaiModels, mergeCuratedXaiModels } from "open-sse/services/xaiModels.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
@@ -175,6 +176,37 @@ const LIVE_MODEL_RESOLVERS = {
       },
     });
     return result?.models?.length ? { models: result.models } : null;
+  },
+  // xAI serves its catalog from GET https://api.x.ai/v1/models with Bearer
+  // auth. The live entries carry the context window, the other ids xAI accepts
+  // for a model, its effort values and its list prices; the curated
+  // stt/tts/media entries stay the fallback for the kinds the live catalog
+  // does not serve.
+  xai: async (conn) => {
+    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    const result = await resolveXaiModels({
+      accessToken: conn.accessToken,
+      apiKey: conn.apiKey,
+      refreshToken: conn.refreshToken,
+      providerSpecificData: conn.providerSpecificData || {},
+    }, {
+      log: console,
+      proxyOptions: {
+        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+        connectionProxyUrl: proxy.connectionProxyUrl || "",
+        connectionNoProxy: proxy.connectionNoProxy || "",
+        vercelRelayUrl: proxy.vercelRelayUrl || "",
+        strictProxy: proxy.strictProxy === true,
+      },
+      onCredentialsRefreshed: async (refreshed) => {
+        await updateProviderCredentials(conn.id, {
+          ...refreshed,
+          existingProviderSpecificData: conn.providerSpecificData || {},
+        });
+      },
+    });
+    if (!result?.models?.length) return null;
+    return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
   },
   cursor: async (conn) => {
     const result = await resolveCursorModels({
@@ -521,6 +553,12 @@ export async function buildModelsList(kindFilter, options = {}) {
       );
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
+      // xAI's live entry per model: the ids the upstream accepts for it, its
+      // list prices and the effort values it serves ride along with the ids
+      // and the capabilities above. The other live resolvers return ids and
+      // capabilities only, so the map stays empty for them and their listings
+      // are unchanged.
+      let liveEntriesById = new Map();
 
       let rawModelIds = hasExplicitEnabledModels
         ? Array.from(
@@ -555,6 +593,13 @@ export async function buildModelsList(kindFilter, options = {}) {
                 .filter((m) => m?.id && m.capabilities)
                 .map((m) => [m.id, m.capabilities])
             );
+            if (providerId === "xai") {
+              liveEntriesById = new Map(
+                live.models
+                  .filter((m) => m?.id)
+                  .map((m) => [m.id, m])
+              );
+            }
           }
         } catch (err) {
           console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
@@ -667,6 +712,19 @@ export async function buildModelsList(kindFilter, options = {}) {
           // per-model table. Omitted when the model has no reasoning.
           const thinkingLevels = getThinkingLevels(providerId, modelId);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
+        }
+        // The live catalog's own metadata rides along with the entry: the other
+        // ids the upstream accepts for this model, its list prices and the
+        // effort values it serves. `thinking_levels` above stays the gateway's
+        // selector contract — it keeps the "none" level that means "send no
+        // effort", which the upstream set does not always declare — so the
+        // upstream set is published under its own name instead of replacing it.
+        const liveEntry = liveEntriesById.get(modelId);
+        if (liveEntry) {
+          if (liveEntry.aliases?.length) model.aliases = liveEntry.aliases;
+          if (liveEntry.pricing) model.pricing = liveEntry.pricing;
+          if (liveEntry.reasoningEfforts?.length) model.reasoning_efforts = liveEntry.reasoningEfforts;
+          if (liveEntry.defaultReasoningEffort) model.default_reasoning_effort = liveEntry.defaultReasoningEffort;
         }
         models.push(model);
       }
