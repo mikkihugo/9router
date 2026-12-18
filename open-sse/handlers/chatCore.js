@@ -159,7 +159,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   const clientRequestedStreaming = body.stream === true || sourceFormat === FORMATS.ANTIGRAVITY || sourceFormat === FORMATS.GEMINI || sourceFormat === FORMATS.GEMINI_CLI;
   const providerRequiresStreaming = PROVIDERS[provider]?.forceStream === true;
-  let stream = providerRequiresStreaming ? true : (body.stream !== false);
+  let stream = providerRequiresStreaming ? true : clientRequestedStreaming;
 
   // xAI Responses returns JSON when stream is omitted.
   if (provider === "xai" && sourceFormat === FORMATS.OPENAI_RESPONSES && body.stream === undefined) {
@@ -566,8 +566,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     if (result) { streamController.handleComplete(); return result; }
   }
 
-  // True non-streaming response
-  if (!stream) {
+  // True non-streaming response (or upstream returned JSON to a non-streaming client)
+  const upstreamContentType = (providerResponse.headers?.get?.('content-type') || '').toLowerCase();
+  const upstreamIsJson = upstreamContentType.includes('application/json');
+  if (!stream || (!clientRequestedStreaming && upstreamIsJson)) {
     const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, trackDone, appendLog });
     streamController.handleComplete();
     return result;
