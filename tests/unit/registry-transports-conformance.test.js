@@ -16,7 +16,7 @@ import { FORMATS } from "../../open-sse/translator/formats.js";
 const CHAT_WIRES = new Set([FORMATS.OPENAI, FORMATS.CLAUDE, FORMATS.OPENAI_RESPONSES]);
 // A transport may omit baseUrl only when the executor resolves the endpoint at
 // request time (region-dynamic). Add to this list with a reason, never silently.
-const BASE_URL_RESOLVED_BY_EXECUTOR = { "xiaomi-tokenplan": ["claude"] };
+const BASE_URL_RESOLVED_BY_EXECUTOR = { "xiaomi-tokenplan": ["openai", "claude"] };
 const multiWire = REGISTRY.filter((entry) => entry.transports?.length > 1);
 
 describe("registry transports[] conformance", () => {
