@@ -18,6 +18,7 @@ import {
   XAI_MODELS_URL,
   XAI_DISCOVERY_TIMEOUT_MS,
   MAX_CACHED_ACCOUNTS,
+  FAILURE_COOLDOWN_MS,
   parseXaiModels,
   mergeCuratedXaiModels,
   resolveXaiModels,
@@ -359,10 +360,34 @@ describe("resolveXaiModels cache", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
-  it("test_failed_listing_when_repeated_is_not_cached", async () => {
+  it("test_failed_listing_when_repeated_within_the_cooldown_does_not_fetch_again", async () => {
     const fetchFn = vi.fn(async () => jsonResponse({}, 500));
-    await resolveTwice(fetchFn);
+    const second = await resolveTwice(fetchFn);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(second.warning).toContain("500");
+  });
+
+  it("test_failed_listing_when_the_cooldown_has_passed_fetches_again", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse({}, 500));
+    await resolveTwice(fetchFn, { advanceMs: FAILURE_COOLDOWN_MS + 1 });
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("test_failed_listing_when_a_refresh_is_forced_fetches_again", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse({}, 500));
+    await resolveTwice(fetchFn, { options: { forceRefresh: true } });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("test_listings_when_concurrent_share_one_upstream_request", async () => {
+    const fetchFn = catalog();
+    const results = await Promise.all([
+      resolveXaiModels({ apiKey: "xai-key" }, { fetchFn }),
+      resolveXaiModels({ apiKey: "xai-key" }, { fetchFn }),
+      resolveXaiModels({ apiKey: "xai-key" }, { fetchFn }),
+    ]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(results.map((result) => result.models.length)).toEqual([6, 6, 6]);
   });
 
   it("test_expired_entry_when_another_listing_is_cached_is_dropped", async () => {
