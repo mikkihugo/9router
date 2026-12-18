@@ -90,3 +90,11 @@ Pre-translate hooks that compress `tool_result` content in-place to cut tokens. 
 - Binary/protobuf upstreams (kiro EventStream, cursor protobuf, commandcode NDJSON) don't round-trip through OpenAI — they're handled inside their own executor, not the translator.
 - **Security-first on PRs**: Security is the top priority when reviewing or creating PRs. Audit authentication, credential/token storage & leaks, header manipulation (`X-Forwarded-For`), and SSRF risks before functional logic. Always include explicit security warnings/notes when reporting PR reviews or changes to the user.
 - Versioning: root and `cli/` are versioned independently; changes are logged in `CHANGELOG.md`. Commit style is Conventional Commits (`fix(translator): …`, `feat(...)`).
+
+## Version control and publishing (this repo is not Ergo)
+
+This is a plain Git repository and a GitHub fork (`origin` = `decolua/9router` upstream, `fork` = `mikkihugo/9router`). It is **not** enrolled in Ergo/jj: do not use `ergo` (`ergo status`, `ergo land`, `ergo pr`) here, it refuses this checkout.
+
+- Work in a worktree under `.worktrees/` on a new branch; never overwrite existing fork branches.
+- Publish with `git push fork <branch>` and open pull requests on GitHub with `gh pr create --repo mikkihugo/9router`.
+- Hydra builds and checks the fork revision; do not add a second build authority on GitHub Actions.
