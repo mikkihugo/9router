@@ -522,7 +522,9 @@ export default function ProviderDetailPage() {
     }
 
     let cancelled = false;
-    if (providerId === "ollama") setLiveModels([]);
+    // Rows discovered under another account must not stay selectable while the
+    // new connection's catalog loads.
+    if (providerId === "ollama" || providerId === "xai") setLiveModels([]);
     if (surfacesWarning) setLiveModelsError(null);
     loadLiveCatalog({ providerId, connectionId: connection.id })
       .then(({ models, warning }) => {

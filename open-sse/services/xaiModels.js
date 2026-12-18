@@ -38,11 +38,19 @@ export const MAX_CACHED_ACCOUNTS = 32;
 
 const catalogCache = new Map();
 
+// A failed discovery is remembered briefly so a down xAI does not make every
+// listing wait out the full deadline, and concurrent listings share one request.
+export const FAILURE_COOLDOWN_MS = 30 * 1000;
+const failureCache = new Map();
+const inFlightDiscoveries = new Map();
+
 // Hashed so the credential is not held as a map key.
 const cacheKey = (token) => createHash("sha256").update(`xai:${token}`).digest("hex");
 
 export function clearXaiModelCache() {
   catalogCache.clear();
+  failureCache.clear();
+  inFlightDiscoveries.clear();
 }
 
 export const xaiModelCacheSize = () => catalogCache.size;
@@ -53,6 +61,9 @@ export const xaiModelCacheSize = () => catalogCache.size;
 function pruneExpiredCatalogs(now = Date.now()) {
   for (const [key, entry] of catalogCache) {
     if (entry.expiresAt <= now) catalogCache.delete(key);
+  }
+  for (const [key, entry] of failureCache) {
+    if (entry.until <= now) failureCache.delete(key);
   }
 }
 
@@ -288,6 +299,12 @@ export async function resolveXaiModels(credentials, options = {}) {
   const cached = forceRefresh ? null : catalogCache.get(cacheKey(accessToken));
   if (cached && cached.expiresAt > Date.now()) return { models: cached.models };
 
+  const key = cacheKey(accessToken);
+  const failed = forceRefresh ? null : failureCache.get(key);
+  if (failed && failed.until > Date.now()) return { models: [], warning: failed.warning };
+  const shared = inFlightDiscoveries.get(key);
+  if (shared) return shared;
+
   const request = (token, signal) => fetchFn(
     XAI_MODELS_URL,
     {
@@ -301,7 +318,7 @@ export async function resolveXaiModels(credentials, options = {}) {
     proxyOptions,
   );
 
-  try {
+  const discovery = (async () => { try {
     return await withDiscoveryTimeout(async (signal) => {
       let response = await request(accessToken, signal);
       if ((response.status === 401 || response.status === 403) && credentials?.refreshToken) {
@@ -330,5 +347,11 @@ export async function resolveXaiModels(credentials, options = {}) {
     }, timeoutMs);
   } catch (error) {
     return { models: [], warning: `xAI model discovery failed: ${describeFailure(error)}` };
-  }
+  } })().then((result) => {
+    if (result.models.length) failureCache.delete(key);
+    else failureCache.set(key, { until: Date.now() + FAILURE_COOLDOWN_MS, warning: result.warning });
+    return result;
+  }).finally(() => inFlightDiscoveries.delete(key));
+  inFlightDiscoveries.set(key, discovery);
+  return discovery;
 }
