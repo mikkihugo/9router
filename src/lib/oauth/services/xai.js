@@ -3,6 +3,7 @@ import { OAuthService } from "./oauth.js";
 import crypto from "crypto";
 import { XAI_CONFIG, XAI_PKCE_VERIFIER_BYTES } from "../constants/xai.js";
 import { startLocalServer } from "../utils/server.js";
+import { buildXaiTokenError, classifyXaiTokenError } from "../providerHelpers.js";
 import { generateCodeVerifier, generateCodeChallenge, generateState } from "../utils/pkce.js";
 import { spinner as createSpinner } from "../utils/ui.js";
 
@@ -143,8 +144,8 @@ export class XaiService extends OAuthService {
     });
 
     if (!res.ok) {
-      const err = await res.text();
-      throw new Error(`xAI token exchange failed: ${err}`);
+      const failure = classifyXaiTokenError(res.status, await res.text().catch(() => ""));
+      throw buildXaiTokenError("xAI token exchange failed", failure);
     }
     return await res.json();
   }
@@ -167,8 +168,8 @@ export class XaiService extends OAuthService {
       }),
     });
     if (!res.ok) {
-      const err = await res.text();
-      throw new Error(`xAI token refresh failed: ${err}`);
+      const failure = classifyXaiTokenError(res.status, await res.text().catch(() => ""));
+      throw buildXaiTokenError("xAI token refresh failed", failure);
     }
     return await res.json();
   }

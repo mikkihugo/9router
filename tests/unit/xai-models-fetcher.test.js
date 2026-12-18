@@ -16,6 +16,8 @@ vi.mock("../../open-sse/services/oauthCredentialManager.js", () => ({
 import { refreshProviderCredentials } from "../../open-sse/services/oauthCredentialManager.js";
 import {
   XAI_MODELS_URL,
+  XAI_DISCOVERY_TIMEOUT_MS,
+  MAX_CACHED_ACCOUNTS,
   parseXaiModels,
   mergeCuratedXaiModels,
   resolveXaiModels,
@@ -397,5 +399,122 @@ describe("resolveXaiModels error categories", () => {
       fetchFn, log, onCredentialsRefreshed: vi.fn().mockRejectedValue(new TypeError(SECRET_TEXT)),
     });
     expect(log.warn.mock.calls).toEqual([["xAI credential persistence failed", { errorName: "TypeError" }]]);
+  });
+});
+
+
+describe("resolveXaiModels discovery timeout", () => {
+  beforeEach(() => clearXaiModelCache());
+
+  it("test_timeout_when_the_default_is_read_is_a_named_bounded_constant", () => {
+    expect(XAI_DISCOVERY_TIMEOUT_MS).toBeGreaterThanOrEqual(5000);
+    expect(XAI_DISCOVERY_TIMEOUT_MS).toBeLessThanOrEqual(10000);
+  });
+
+  it("test_listing_when_the_request_stalls_returns_the_timeout_warning_promptly", async () => {
+    const fetchFn = vi.fn(() => new Promise(() => {}));
+    const startedAt = Date.now();
+    const result = await resolveXaiModels({ apiKey: "xai-key" }, { fetchFn, timeoutMs: 50 });
+    expect(result.models).toEqual([]);
+    expect(result.warning).toBe("xAI model discovery failed: timed out");
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+  });
+
+  it("test_request_when_the_discovery_times_out_is_aborted", async () => {
+    let capturedSignal = null;
+    const fetchFn = vi.fn((_url, options) => {
+      capturedSignal = options.signal;
+      return new Promise(() => {});
+    });
+    await resolveXaiModels({ apiKey: "xai-key" }, { fetchFn, timeoutMs: 50 });
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it("test_listing_when_the_body_stalls_also_times_out", async () => {
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: () => new Promise(() => {}),
+    }));
+    const result = await resolveXaiModels({ apiKey: "xai-key" }, { fetchFn, timeoutMs: 50 });
+    expect(result.models).toEqual([]);
+    expect(result.warning).toBe("xAI model discovery failed: timed out");
+  });
+});
+
+describe("parseXaiModels malformed metadata", () => {
+  const MALFORMED_PAYLOAD = {
+    data: [
+      {
+        id: "grok-4.7",
+        context_length: 1000.5,
+        prompt_text_token_price: null,
+        completion_text_token_price: "",
+        aliases: [" grok-4.7-latest ", "grok-4.7-latest", "", "   ", 42],
+        capabilities: {
+          reasoning_effort: ["low", "", null, 7, "high", "low"],
+          default_reasoning_effort: "  ",
+        },
+      },
+    ],
+  };
+
+  it("test_pricing_when_a_price_is_missing_publishes_no_pricing", () => {
+    expect(parseXaiModels(MALFORMED_PAYLOAD)[0].pricing).toBeUndefined();
+  });
+
+  it("test_pricing_when_a_price_is_null_does_not_become_zero", () => {
+    const models = parseXaiModels({
+      data: [{
+        id: "grok-4.7",
+        prompt_text_token_price: null,
+        completion_text_token_price: 60000,
+      }],
+    });
+    expect(models[0].pricing).toBeUndefined();
+  });
+
+  it("test_context_length_when_it_is_fractional_publishes_no_window", () => {
+    expect(parseXaiModels(MALFORMED_PAYLOAD)[0].contextLength).toBeUndefined();
+  });
+
+  it("test_aliases_when_they_are_untrimmed_or_duplicated_publishes_the_normalized_set", () => {
+    expect(parseXaiModels(MALFORMED_PAYLOAD)[0].aliases).toEqual(["grok-4.7-latest"]);
+  });
+
+  it("test_reasoning_efforts_when_they_are_not_strings_publishes_only_the_clean_values", () => {
+    const model = parseXaiModels(MALFORMED_PAYLOAD)[0];
+    expect(model.reasoningEfforts).toEqual(["low", "high"]);
+    expect(model.defaultReasoningEffort).toBeUndefined();
+  });
+
+  it("test_context_length_when_it_is_a_positive_integer_publishes_the_window", () => {
+    const models = parseXaiModels({ data: [{ id: "grok-4.7", context_length: 500000 }] });
+    expect(models[0].contextLength).toBe(500000);
+  });
+});
+
+describe("resolveXaiModels cache bounds", () => {
+  const PAST_THE_TTL_MS = 5 * 60 * 1000 + 1;
+
+  beforeEach(() => clearXaiModelCache());
+  afterEach(() => vi.useRealTimers());
+
+  it("test_cache_when_the_listing_fails_after_the_ttl_leaves_no_expired_entry", async () => {
+    vi.useFakeTimers();
+    const fetchFn = vi.fn(async () => jsonResponse(SAMPLE_XAI_MODELS_PAYLOAD));
+    await resolveXaiModels({ apiKey: "first" }, { fetchFn });
+    vi.advanceTimersByTime(PAST_THE_TTL_MS);
+    const failing = vi.fn(async () => new Response(null, { status: 500 }));
+    await resolveXaiModels({ apiKey: "second" }, { fetchFn: failing });
+    expect(xaiModelCacheSize()).toBe(0);
+  });
+
+  it("test_cache_when_many_accounts_are_listed_stays_bounded", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse(SAMPLE_XAI_MODELS_PAYLOAD));
+    for (let index = 0; index < MAX_CACHED_ACCOUNTS + 5; index += 1) {
+      await resolveXaiModels({ apiKey: `key-${index}` }, { fetchFn });
+    }
+    expect(xaiModelCacheSize()).toBe(MAX_CACHED_ACCOUNTS);
   });
 });
