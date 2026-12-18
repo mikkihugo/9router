@@ -2,12 +2,16 @@ import REGISTRY from "../providers/registry/index.js";
 // PROVIDER_MODELS now built from providers/registry (transport + models co-located)
 import { PROVIDER_MODELS } from "../providers/index.js";
 import { modelQuotaFamily, modelStrip, modelTargetFormat, modelSupportedFormats, modelParams, normalizeModelId } from "../providers/models/schema.js";
-import { CODEX_REVIEW_SUFFIX, isMuseSparkModel, opencodeFamilyFormats } from "../providers/models/helpers.js";
+import { CODEX_REVIEW_SUFFIX, isMuseSparkModel, opencodeFamilyFormats, xaiFamilyFormats } from "../providers/models/helpers.js";
 import { FORMATS } from "../translator/formats.js";
 export { PROVIDER_MODELS };
 
 // OpenCode providers sharing the endpoint-family fallback for unknown model ids
 const isOpenCodeAlias = (aliasOrId) => !aliasOrId || ["oc", "opencode", "ocg", "opencode-go", "ocz", "opencode-zen"].includes(aliasOrId);
+
+// xAI: the multi-agent family is Responses-only for every spelling it
+// advertises, so the curated entry alone (one dated id) is not enough.
+const isXaiAlias = (aliasOrId) => aliasOrId === "xai";
 
 
 // Helper functions
@@ -64,6 +68,8 @@ export function getModelTargetFormat(aliasOrId, modelId) {
   if (found) return modelTargetFormat(found);
   // Family fallback keeps modelsFetcher/passthrough ids on their endpoint lane
   if (isOpenCodeAlias(aliasOrId)) return opencodeFamilyFormats(modelId)?.targetFormat || null;
+  // xAI: the multi-agent family id and its aliases ride the Responses lane
+  if (isXaiAlias(aliasOrId)) return xaiFamilyFormats(modelId)?.targetFormat || null;
   return null;
 }
 
@@ -77,6 +83,8 @@ export function getModelSupportedFormats(aliasOrId, modelId) {
   const found = findModel(models, modelId, aliasOrId);
   if (found) return modelSupportedFormats(found);
   if (isOpenCodeAlias(aliasOrId)) return opencodeFamilyFormats(modelId)?.supportedFormats || [FORMATS.OPENAI];
+  // xAI: the multi-agent family id and its aliases never take the chat lane
+  if (isXaiAlias(aliasOrId)) return xaiFamilyFormats(modelId)?.supportedFormats || null;
   return null;
 }
 

@@ -32,6 +32,59 @@ function decodeXaiIdTokenEmail(idToken) {
   }
 }
 
+// The OAuth error codes the xAI token endpoint classification knows. The token
+// endpoint error body can echo the account, the team, an email or a request id,
+// so only these fixed codes are ever read out of it - never the body itself.
+const XAI_OAUTH_ERROR_CODES = new Set(["invalid_grant", "invalid_request"]);
+
+/**
+ * Classify a token endpoint error into a status and an OAuth error code.
+ *
+ * The body is read, never copied: only a code from the fixed vocabulary above
+ * survives, so no upstream text can reach a log or an API response.
+ */
+export function classifyXaiTokenError(status, body) {
+  let code = "";
+  const text = typeof body === "string" ? body.trim() : "";
+  if (text) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    const candidates = [
+      parsed?.error?.code,
+      parsed?.error_code,
+      parsed?.error,
+      parsed?.code,
+      parsed?.error_description,
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate !== "string") continue;
+      const normalized = candidate.trim().toLowerCase();
+      if (XAI_OAUTH_ERROR_CODES.has(normalized)) {
+        code = normalized;
+        break;
+      }
+    }
+    if (!code && XAI_OAUTH_ERROR_CODES.has(text.toLowerCase())) {
+      code = text.toLowerCase();
+    }
+  }
+  return { status, code };
+}
+
+// The thrown error carries the status and the code only. The body stays in the
+// upstream response and never reaches a message, a log or an API response.
+export function buildXaiTokenError(prefix, failure) {
+  const detail = failure.code ? `${failure.status}, ${failure.code}` : `${failure.status}`;
+  const error = new Error(`${prefix} (${detail})`);
+  error.status = failure.status;
+  error.oauthCode = failure.code;
+  return error;
+}
+
 function decodeJwtPayload(jwt) {
   try {
     if (!jwt || typeof jwt !== "string") return null;

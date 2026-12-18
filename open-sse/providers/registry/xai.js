@@ -3,7 +3,7 @@ const RESPONSES_URL = "https://api.x.ai/v1/responses";
 
 const ttsModel = { id: "grok-tts", name: "Grok Text to Speech", kind: "tts" };
 
-export default {
+const xaiProvider = {
   id: "xai",
   priority: 280,
   alias: "xai",
@@ -79,3 +79,5 @@ export default {
     pricingUrl: "https://x.ai/api#pricing",
   },
 };
+
+export default xaiProvider;
