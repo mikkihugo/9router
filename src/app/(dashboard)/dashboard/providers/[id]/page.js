@@ -81,7 +81,7 @@ export default function ProviderDetailPage() {
   const [modelsTestError, setModelsTestError] = useState("");
   const [testingModelIds, setTestingModelIds] = useState(() => new Set());
   const [showAddCustomModel, setShowAddCustomModel] = useState(false);
-  const [selectedConnectionIds, setSelectedConnectionIds] = useState([]);
+  const [rawSelectedConnectionIds, setSelectedConnectionIds] = useState([]);
   const [bulkProxyPoolId, setBulkProxyPoolId] = useState("__none__");
   const [bulkUpdatingProxy, setBulkUpdatingProxy] = useState(false);
   const [providerStrategy, setProviderStrategy] = useState(null);
@@ -495,6 +495,8 @@ export default function ProviderDetailPage() {
   };
 
   useEffect(() => {
+    // Initial data load on mount: the fetchers set state after their awaits.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchConnections();
     fetchAliases();
     fetchCustomModels();
@@ -507,11 +509,10 @@ export default function ProviderDetailPage() {
   // list changes — no polling, no loop. The provider set, the fetch and the
   // row selection live in ./liveModelCatalog.js; a failed fetch leaves the
   // curated rows in place and the providers that report a failure show why.
+  /* eslint-disable react-hooks/set-state-in-effect -- the live-catalog rows and warning must reset synchronously when the provider or connection changes, before the refetch resolves */
   useEffect(() => {
-    if (!usesLiveModelCatalog(providerId)) {
-      setLiveModels([]);
-      return;
-    }
+    // selectModelRows ignores liveModels for providers without a live catalog.
+    if (!usesLiveModelCatalog(providerId)) return;
 
     const connection = connections.find((item) => item.isActive !== false);
     const surfacesWarning = LIVE_CATALOG_WARNING_PROVIDERS.has(providerId);
@@ -546,6 +547,7 @@ export default function ProviderDetailPage() {
 
     return () => { cancelled = true; };
   }, [providerId, connections]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Fetch suggested models from provider's public API (if configured)
   useEffect(() => {
@@ -985,6 +987,8 @@ export default function ProviderDetailPage() {
     }
   };
 
+  // Selection survives only for connections that still exist: derived, not synced by an effect.
+  const selectedConnectionIds = rawSelectedConnectionIds.filter((id) => connections.some((conn) => conn.id === id));
   const selectedConnections = connections.filter((conn) => selectedConnectionIds.includes(conn.id));
   const allSelected = connections.length > 0 && selectedConnectionIds.length === connections.length;
 
@@ -1008,10 +1012,6 @@ export default function ProviderDetailPage() {
     setSelectedConnectionIds([]);
     setBulkProxyPoolId("__none__");
   };
-
-  useEffect(() => {
-    setSelectedConnectionIds((prev) => prev.filter((id) => connections.some((conn) => conn.id === id)));
-  }, [connections]);
 
   const selectedProxySummary = (() => {
     if (selectedConnections.length === 0) return "";
