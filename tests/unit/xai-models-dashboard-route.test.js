@@ -22,6 +22,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-xai-models-"));
 
 let GET;
 let connection;
+let oauthConnection;
 
 // Importing the route pulls in the DB layer and every resolver.
 const ROUTE_IMPORT_TIMEOUT_MS = 60000;
@@ -34,6 +35,15 @@ beforeAll(async () => {
   const { createProviderConnection } = await import("@/models/index.js");
   connection = await createProviderConnection({
     provider: "xai", authType: "apikey", name: "xai-models-test", apiKey: "test-key", testStatus: "active",
+  });
+  oauthConnection = await createProviderConnection({
+    provider: "xai",
+    authType: "oauth",
+    name: "xai-oauth-models-test",
+    email: "oauth-models@example.com",
+    accessToken: "old-access-token",
+    refreshToken: "old-refresh-token",
+    testStatus: "active",
   });
 }, ROUTE_IMPORT_TIMEOUT_MS);
 
@@ -51,9 +61,9 @@ beforeEach(() => {
   fetchStub.mockImplementation(async () => Response.json(LIVE_CATALOG));
 });
 
-const listModels = async () => {
-  const request = new Request(`http://localhost/api/providers/${connection.id}/models`);
-  return (await GET(request, { params: Promise.resolve({ id: connection.id }) })).json();
+const listModels = async (target = connection) => {
+  const request = new Request(`http://localhost/api/providers/${target.id}/models`);
+  return (await GET(request, { params: Promise.resolve({ id: target.id }) })).json();
 };
 
 describe("xai dashboard model listing", () => {
@@ -85,6 +95,30 @@ describe("xai dashboard model listing", () => {
     expect(body.warning).toContain("500");
     expect(body.models.map((model) => model.id)).toContain("grok-4.7");
     expect(body.models.map((model) => model.id)).toContain("grok-3");
+  });
+
+  it("test_listing_when_the_oauth_refresh_fails_keeps_the_upstream_body_out_of_the_response", async () => {
+    // The token endpoint error body can carry the account, the team or a
+    // request id: none of it may reach the log or the API response.
+    const sensitive = "acct-9f31c2@example.com";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchStub.mockImplementation(async () => new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ error: "invalid_grant", error_description: `account ${sensitive}` }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    )));
+
+    try {
+      const body = await listModels(oauthConnection);
+      expect(JSON.stringify(body)).not.toContain(sensitive);
+      const logged = JSON.stringify([...warnSpy.mock.calls, ...errorSpy.mock.calls]);
+      expect(logged).not.toContain(sensitive);
+    } finally {
+      vi.unstubAllGlobals();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
   });
 
   it("test_listing_when_asked_twice_asks_xai_twice", async () => {

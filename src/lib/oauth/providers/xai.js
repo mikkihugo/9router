@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { XAI_CONFIG, XAI_PKCE_VERIFIER_BYTES } from "../constants/xai.js";
-import { validateXaiOAuthEndpoint, decodeXaiIdTokenEmail } from "../providerHelpers.js";
+import { validateXaiOAuthEndpoint, decodeXaiIdTokenEmail, buildXaiTokenError, classifyXaiTokenError } from "../providerHelpers.js";
 
 // Inlined from services/xai.js to keep web route bundle free of `open` (CLI-only) package
 let cachedXaiDiscovery = null;
@@ -72,8 +72,10 @@ const xai = {
       }),
     });
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`xAI token exchange failed: ${error}`);
+      // The status and the OAuth code only: the upstream body can name the
+      // account or the team, and it must not reach the dashboard.
+      const failure = classifyXaiTokenError(response.status, await response.text().catch(() => ""));
+      throw buildXaiTokenError("xAI token exchange failed", failure);
     }
     return await response.json();
   },

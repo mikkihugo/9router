@@ -6,8 +6,9 @@
 // entries.
 //
 // The wire format is not per model: the xai transport keeps Chat Completions as
-// the base lane and only grok-4.20-multi-agent-0309 is Responses-only
-// (providers/registry/xai.js), so a live entry never declares a format itself.
+// the base lane and only the multi-agent family is Responses-only
+// (providers/registry/xai.js plus the family rule in providers/models/helpers.js),
+// so a live entry never declares a format itself.
 //
 // The curated registry entries stay the offline fallback; the dashboard provider
 // page and GET /v1/models resolve this catalog live.
@@ -25,7 +26,16 @@ import { proxyAwareFetch } from "../utils/proxyFetch.js";
 
 export const XAI_MODELS_URL = "https://api.x.ai/v1/models";
 
+// The whole discovery is bounded: a stalled xAI or proxy answer must not delay
+// the listings. The deadline covers the request, the body read and the parse.
+export const XAI_DISCOVERY_TIMEOUT_MS = 8 * 1000;
+
 const CACHE_TTL_MS = 5 * 60 * 1000;
+
+// One entry per credential. The cap keeps a busy gateway from growing the
+// cache without bound.
+export const MAX_CACHED_ACCOUNTS = 32;
+
 const catalogCache = new Map();
 
 // Hashed so the credential is not held as a map key.
@@ -37,12 +47,24 @@ export function clearXaiModelCache() {
 
 export const xaiModelCacheSize = () => catalogCache.size;
 
-function rememberCatalog(token, models) {
-  const now = Date.now();
+// Expired entries go on every resolution, not only after a successful fetch:
+// a cache miss, a failed fetch or an abandoned credential must not leave one
+// behind.
+function pruneExpiredCatalogs(now = Date.now()) {
   for (const [key, entry] of catalogCache) {
     if (entry.expiresAt <= now) catalogCache.delete(key);
   }
+}
+
+function rememberCatalog(token, models) {
+  const now = Date.now();
+  pruneExpiredCatalogs(now);
   catalogCache.set(cacheKey(token), { expiresAt: now + CACHE_TTL_MS, models });
+  // The oldest entry leaves when the cap is reached.
+  while (catalogCache.size > MAX_CACHED_ACCOUNTS) {
+    const oldest = catalogCache.keys().next().value;
+    catalogCache.delete(oldest);
+  }
 }
 
 // Error messages can quote response bodies, addresses or proxy credentials, so
@@ -51,6 +73,36 @@ function describeFailure(error) {
   if (error instanceof SyntaxError) return "invalid JSON in response";
   if (error?.name === "AbortError" || error?.name === "TimeoutError") return "timed out";
   return "request failed";
+}
+
+class XaiDiscoveryTimeoutError extends Error {
+  constructor() {
+    super("xAI model discovery timed out");
+    this.name = "TimeoutError";
+  }
+}
+
+// Bounds the whole discovery - request, body read and parse. The signal aborts
+// the pending request so the socket does not linger after the deadline.
+async function withDiscoveryTimeout(run, timeoutMs) {
+  const controller = new AbortController();
+  let timer = null;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new XaiDiscoveryTimeoutError());
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+  const work = run(controller.signal);
+  // The abort rejects the pending request; the race already settled, so the
+  // rejection is absorbed here instead of surfacing as an unhandled one.
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Kinds the live /v1/models catalog does not serve: the stt and tts models live
@@ -70,9 +122,57 @@ const XAI_MEDIA_MODEL_PATTERN = /image|video/i;
 const IMAGE_MODEL_PARAMS = ["n", "response_format"];
 const VIDEO_MODEL_PARAMS = ["duration", "aspect_ratio", "resolution"];
 
+// A live field counts as a number only when it is one (or a numeric string).
+// Number(null) and Number("") are both 0, so a missing price would otherwise
+// publish a false zero price.
+function toFiniteNumber(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function toMillionTokenRate(value) {
-  const price = Number(value);
-  return Number.isFinite(price) && price >= 0 ? price / TOKEN_PRICE_PER_MILLION_DIVISOR : null;
+  const price = toFiniteNumber(value);
+  return price !== null && price >= 0 ? price / TOKEN_PRICE_PER_MILLION_DIVISOR : null;
+}
+
+// The context window is a token count: a fractional value is malformed.
+function toContextLength(value) {
+  const length = toFiniteNumber(value);
+  return length !== null && Number.isInteger(length) && length > 0 ? length : null;
+}
+
+// The ids xAI accepts for a model: trimmed, non-empty and unique.
+function toAliasList(value) {
+  if (!Array.isArray(value)) return [];
+  const aliases = [];
+  const seen = new Set();
+  for (const alias of value) {
+    if (typeof alias !== "string") continue;
+    const trimmed = alias.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    aliases.push(trimmed);
+  }
+  return aliases;
+}
+
+// The effort values the upstream serves: non-empty strings only.
+function toEffortList(value) {
+  if (!Array.isArray(value)) return [];
+  const efforts = [];
+  const seen = new Set();
+  for (const effort of value) {
+    if (typeof effort !== "string") continue;
+    const trimmed = effort.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    efforts.push(trimmed);
+  }
+  return efforts;
 }
 
 // Pricing shape matches providers/pricing.js rates ($/1M, long_context tier).
@@ -87,8 +187,8 @@ function parseXaiTokenPricing(item) {
   if (cached !== null) pricing.cached = cached;
   const longInput = toMillionTokenRate(item.prompt_text_token_price_long_context);
   const longOutput = toMillionTokenRate(item.completion_text_token_price_long_context);
-  const threshold = Number(item.long_context_threshold);
-  if (longInput !== null && longOutput !== null && Number.isFinite(threshold) && threshold > 0) {
+  const threshold = toFiniteNumber(item.long_context_threshold);
+  if (longInput !== null && longOutput !== null && threshold !== null && threshold > 0) {
     pricing.long_context = { threshold, input: longInput, output: longOutput };
     const longCached = toMillionTokenRate(item.cached_prompt_text_token_price_long_context);
     if (longCached !== null) pricing.long_context.cached = longCached;
@@ -101,7 +201,7 @@ function parseXaiTokenPricing(item) {
  *
  * The wire format is not per model, so an entry carries no targetFormat or
  * supportedFormats: the xai transport decides the lane (Chat Completions for
- * every model, Responses only for grok-4.20-multi-agent-0309).
+ * every model, Responses only for the multi-agent family).
  */
 export function parseXaiModels(data) {
   const entries = Array.isArray(data) ? data : data?.data ?? data?.models ?? [];
@@ -116,12 +216,10 @@ export function parseXaiModels(data) {
     seen.add(id);
 
     const model = { id, name: deriveModelName(id) };
-    const contextLength = Number(item.context_length);
-    if (Number.isFinite(contextLength) && contextLength > 0) model.contextLength = contextLength;
-    if (Array.isArray(item.aliases)) {
-      const aliases = item.aliases.filter((alias) => typeof alias === "string" && alias.trim());
-      if (aliases.length) model.aliases = aliases;
-    }
+    const contextLength = toContextLength(item.context_length);
+    if (contextLength !== null) model.contextLength = contextLength;
+    const aliases = toAliasList(item.aliases);
+    if (aliases.length) model.aliases = aliases;
 
     if (XAI_IMAGE_MODEL_PATTERN.test(id)) {
       model.kind = "image";
@@ -132,10 +230,12 @@ export function parseXaiModels(data) {
     } else if (XAI_LLM_MODEL_PATTERN.test(id) && !XAI_MEDIA_MODEL_PATTERN.test(id)) {
       const pricing = parseXaiTokenPricing(item);
       if (pricing) model.pricing = pricing;
-      const efforts = item.capabilities?.reasoning_effort;
-      if (Array.isArray(efforts) && efforts.length) model.reasoningEfforts = [...efforts];
+      const efforts = toEffortList(item.capabilities?.reasoning_effort);
+      if (efforts.length) model.reasoningEfforts = efforts;
       const defaultEffort = item.capabilities?.default_reasoning_effort;
-      if (typeof defaultEffort === "string" && defaultEffort) model.defaultReasoningEffort = defaultEffort;
+      if (typeof defaultEffort === "string" && defaultEffort.trim()) {
+        model.defaultReasoningEffort = defaultEffort.trim();
+      }
     } else {
       // Unknown family (e.g. voice models on their own endpoints): not listed.
       continue;
@@ -176,14 +276,19 @@ export async function resolveXaiModels(credentials, options = {}) {
     proxyOptions = null,
     onCredentialsRefreshed,
     forceRefresh = false,
+    timeoutMs = XAI_DISCOVERY_TIMEOUT_MS,
   } = options;
+
+  // Every resolution prunes the expired entries, not only a successful one.
+  pruneExpiredCatalogs();
+
   let accessToken = credentials?.accessToken || credentials?.apiKey;
   if (!accessToken) return { models: [], warning: "xAI access token or API key is missing." };
 
   const cached = forceRefresh ? null : catalogCache.get(cacheKey(accessToken));
   if (cached && cached.expiresAt > Date.now()) return { models: cached.models };
 
-  const request = (token) => fetchFn(
+  const request = (token, signal) => fetchFn(
     XAI_MODELS_URL,
     {
       method: "GET",
@@ -191,35 +296,38 @@ export async function resolveXaiModels(credentials, options = {}) {
         Authorization: `Bearer ${token}`,
         Accept: "application/json",
       },
+      signal,
     },
     proxyOptions,
   );
 
   try {
-    let response = await request(accessToken);
-    if ((response.status === 401 || response.status === 403) && credentials?.refreshToken) {
-      const refreshed = await refreshProviderCredentials("xai", credentials, log);
-      if (refreshed?.accessToken) {
-        accessToken = refreshed.accessToken;
-        try {
-          await onCredentialsRefreshed?.(refreshed);
-        } catch (error) {
-          log?.warn?.("xAI credential persistence failed", { errorName: error?.name });
+    return await withDiscoveryTimeout(async (signal) => {
+      let response = await request(accessToken, signal);
+      if ((response.status === 401 || response.status === 403) && credentials?.refreshToken) {
+        const refreshed = await refreshProviderCredentials("xai", credentials, log);
+        if (refreshed?.accessToken) {
+          accessToken = refreshed.accessToken;
+          try {
+            await onCredentialsRefreshed?.(refreshed);
+          } catch (error) {
+            log?.warn?.("xAI credential persistence failed", { errorName: error?.name });
+          }
+          response = await request(accessToken, signal);
         }
-        response = await request(accessToken);
       }
-    }
 
-    if (!response.ok) {
-      // The status only: an upstream error body may name the account or team.
-      return { models: [], warning: `xAI model discovery failed (${response.status})` };
-    }
+      if (!response.ok) {
+        // The status only: an upstream error body may name the account or team.
+        return { models: [], warning: `xAI model discovery failed (${response.status})` };
+      }
 
-    const parsed = parseXaiModels(await response.json());
-    if (!parsed.length) return { models: [], warning: "xAI returned no selectable models." };
-    const models = parsed.map((model) => ({ ...model, capabilities: withLiveCapabilities(model) }));
-    rememberCatalog(accessToken, models);
-    return { models };
+      const parsed = parseXaiModels(await response.json());
+      if (!parsed.length) return { models: [], warning: "xAI returned no selectable models." };
+      const models = parsed.map((model) => ({ ...model, capabilities: withLiveCapabilities(model) }));
+      rememberCatalog(accessToken, models);
+      return { models };
+    }, timeoutMs);
   } catch (error) {
     return { models: [], warning: `xAI model discovery failed: ${describeFailure(error)}` };
   }

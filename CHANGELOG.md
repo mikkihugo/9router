@@ -2,7 +2,15 @@
 # Unreleased (fork)
 
 ## Features
-- **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only `grok-4.20-multi-agent-0309` on Responses.
+- **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only the multi-agent family on Responses.
+
+## Fixes
+- **xAI routing**: every multi-agent spelling xAI advertises (`grok-4.20-multi-agent-0309`, `grok-4.20-multi-agent`, `grok-4.20-multi-agent-latest`) now reaches `POST https://api.x.ai/v1/responses`. The curated registry pinned one id only, so the advertised aliases fell through to the Chat Completions lane, where the upstream answers 400 "Multi Agent requests are not allowed on chat completions". A static family rule (the pattern the OpenCode endpoint families already use) keeps the registry the routing authority — the live catalog supplies ids and metadata, never the lane. Every other Grok model stays on Chat Completions.
+- **xAI dashboard**: the provider page consumes the live catalog for xAI, so it no longer lists retired entries such as `grok-3`; a failed fetch falls back to the curated rows and the reason is shown. The page decision moved next to the page (`liveModelCatalog.js`) and is shared with the other live-catalog providers.
+- **xAI OAuth**: a refused token refresh no longer writes the upstream error body into a log or into an error message. The body can carry an account, a team, an email or a request id; only the HTTP status and the OAuth error code (`invalid_grant`, `invalid_request`) survive, and the sign-in-gone classification is unchanged.
+- **xAI discovery**: the live catalog request is bounded by an 8 s timeout that covers the request, the body read and the parse, so a stalled xAI or proxy answer falls back to the curated catalog instead of delaying the listings.
+- **xAI metadata**: a malformed live row no longer publishes authoritative false metadata — a missing or empty price yields no pricing instead of `0`, a fractional context length is rejected, aliases are trimmed and deduplicated, and only non-empty string effort values are kept.
+- **xAI cache**: the per-credential catalog cache prunes expired entries on every resolution (not only after a successful fetch) and is capped at 32 accounts.
 
 # v0.6.3 (2026-12-15)
 

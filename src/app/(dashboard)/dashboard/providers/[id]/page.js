@@ -28,15 +28,17 @@ import AutoPingScheduleModal from "./AutoPingScheduleModal";
 import WebLoginButton, { WEB_LOGIN_PROVIDERS } from "../components/WebLoginButton.js";
 import MinimaxLeaseButton from "../components/MinimaxLeaseButton.js";
 import { getScheduleSlotLabels } from "@/shared/services/quotaPingSchedule";
+import {
+  LIVE_CATALOG_FAILURE_MESSAGES,
+  LIVE_CATALOG_WARNING_PROVIDERS,
+  loadLiveCatalog,
+  selectModelRows,
+  usesLiveModelCatalog,
+} from "./liveModelCatalog";
 
 const ONE_BY_ONE_DELAY_MS = 1000;
 
 const MCODE_LEASE_PROVIDERS = new Set(["minimax-code", "minimax-code-global"]);
-
-// Providers whose registry list is only an offline fallback: the dashboard
-// renders the live per-connection catalog from GET /api/providers/[id]/models
-// when one resolves, and falls back to the static rows otherwise.
-const LIVE_MODEL_CATALOG_PROVIDERS = new Set(["cursor", "zed", "claude", "commandcode", "antigravity"]);
 
 const AUTO_PING_SETTINGS_KEYS = {
   claude: "claudeAutoPing",
@@ -87,7 +89,7 @@ export default function ProviderDetailPage() {
   const [scheduleConnection, setScheduleConnection] = useState(null);
   const [suggestedModels, setSuggestedModels] = useState([]);
   const [liveModels, setLiveModels] = useState([]);
-  // Live-catalog fetch warning/error (surfaced for zed only; cursor behavior unchanged).
+  // Live-catalog fetch warning/error (surfaced for the providers that report one).
   const [liveModelsError, setLiveModelsError] = useState(null);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [disabledModelIds, setDisabledModelIds] = useState([]);
@@ -174,9 +176,11 @@ export default function ProviderDetailPage() {
   const supportsReconnect = isOAuth && !RECONNECT_UNSUPPORTED_PROVIDERS.has(providerId);
   const isFreeNoAuth = !!FREE_PROVIDERS[providerId]?.noAuth;
   const staticModels = getModelsByProviderId(providerId);
-  const models = LIVE_MODEL_CATALOG_PROVIDERS.has(providerId) && liveModels.length > 0
-    ? liveModels
-    : applyQoderModelNames(staticModels, customModels, getProviderAlias(providerId));
+  const models = selectModelRows({
+    providerId,
+    liveModels,
+    curatedRows: applyQoderModelNames(staticModels, customModels, getProviderAlias(providerId)),
+  });
   const providerAlias = getProviderAlias(providerId);
   
   const isOpenAICompatible = isOpenAICompatibleProvider(providerId);
@@ -494,44 +498,45 @@ export default function ProviderDetailPage() {
     fetchDisabledModels();
   }, [fetchConnections, fetchAliases, fetchCustomModels, fetchDisabledModels]);
 
-  // Live per-connection catalogs (cursor, zed): the static registry carries
-  // no usable list, so resolve from the active connection. Fires only when
-  // the provider id or connection list changes — no polling, no loop.
-  // Cursor path is statement-identical to before; zed adds error surfacing.
+  // Live per-connection catalogs (cursor, zed, claude, commandcode,
+  // antigravity, xai): the static registry carries no usable list, so resolve
+  // from the active connection. Fires only when the provider id or connection
+  // list changes — no polling, no loop. The provider set, the fetch and the
+  // row selection live in ./liveModelCatalog.js; a failed fetch leaves the
+  // curated rows in place and the providers that report a failure show why.
   useEffect(() => {
-    const isLiveCatalog = LIVE_MODEL_CATALOG_PROVIDERS.has(providerId);
-    if (!isLiveCatalog) {
+    if (!usesLiveModelCatalog(providerId)) {
       setLiveModels([]);
       return;
     }
 
     const connection = connections.find((item) => item.isActive !== false);
+    const surfacesWarning = LIVE_CATALOG_WARNING_PROVIDERS.has(providerId);
     if (!connection?.id) {
       setLiveModels([]);
-      if (providerId === "zed") setLiveModelsError(null);
+      if (surfacesWarning) setLiveModelsError(null);
       return;
     }
 
     let cancelled = false;
-    if (providerId === "zed") setLiveModelsError(null);
-    fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" })
-      .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => null) }))
-      .then(({ ok, data }) => {
+    if (surfacesWarning) setLiveModelsError(null);
+    loadLiveCatalog({ providerId, connectionId: connection.id })
+      .then(({ models, warning }) => {
         if (cancelled) return;
-        if (ok && Array.isArray(data?.models) && data.models.length > 0) {
-          setLiveModels(data.models);
-          if (providerId === "zed" && data?.warning) setLiveModelsError(data.warning);
+        if (models.length > 0) {
+          setLiveModels(models);
+          if (surfacesWarning && warning) setLiveModelsError(warning);
           return;
         }
-        if (providerId === "zed") {
+        if (surfacesWarning) {
           setLiveModels([]);
-          setLiveModelsError(data?.warning || data?.error || "Zed returned no live models.");
+          setLiveModelsError(warning);
         }
       })
       .catch(() => {
-        if (!cancelled && providerId === "zed") {
+        if (!cancelled && surfacesWarning) {
           setLiveModels([]);
-          setLiveModelsError("Failed to reach the Zed model catalog.");
+          setLiveModelsError(LIVE_CATALOG_FAILURE_MESSAGES[providerId]?.unreachable || "Failed to reach the model catalog.");
         }
       });
 
@@ -1898,7 +1903,7 @@ export default function ProviderDetailPage() {
             })()}
           </div>
         )}
-        {providerId === "zed" && !!liveModelsError && (
+        {LIVE_CATALOG_WARNING_PROVIDERS.has(providerId) && !!liveModelsError && (
           <p className="text-xs text-red-500 mb-3 break-words">{liveModelsError}</p>
         )}
         {renderModelsSection()}
