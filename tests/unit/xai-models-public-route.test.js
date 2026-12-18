@@ -24,6 +24,7 @@ vi.mock("../../open-sse/utils/proxyFetch.js", async (importOriginal) => ({
 }));
 
 import { buildModelsList } from "@/app/api/v1/models/route.js";
+import { GET as getModelInfo } from "@/app/api/v1/models/info/route.js";
 
 const LIVE_CATALOG = {
   object: "list",
@@ -112,3 +113,8 @@ describe("xai public model listing", () => {
   });
 
 });
+
+  it("test_model_info_when_provider_uses_chat_search_describes_the_search_model", async () => {
+    const response = await getModelInfo(new Request("http://localhost/v1/models/info?id=xai/search"));
+    expect(response.status).toBe(200);
+  });
