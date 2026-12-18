@@ -19,6 +19,7 @@ import { resolveClineModels, resolveClinepassModels } from "open-sse/services/cl
 import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { resolveMuseModels } from "open-sse/services/museModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
@@ -218,13 +219,19 @@ function buildQoderModelsResolver(providerId) {
 
 // Provider models endpoints configuration
 const PROVIDER_MODELS_CONFIG = {
-  "muse": {
-    url: "https://api.meta.ai/v1/models",
-    method: "GET",
-    headers: { "Content-Type": "application/json", "x-api-version": "1.0.0" },
-    authHeader: "Authorization",
-    authPrefix: "Bearer ",
-    parseResponse: (data) => data.data || [],
+  muse: {
+    customResolver: async (connection) => {
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      const result = await resolveMuseModels(
+        { accessToken: connection.accessToken, apiKey: connection.apiKey },
+        { forceRefresh: true, proxyOptions: proxy },
+      );
+      if (result.models.length) return { models: result.models };
+      return {
+        models: getStaticProviderModels("muse"),
+        warning: result.warning || "Muse returned no live models; using static catalog.",
+      };
+    },
   },
   // OAuth (sk-ant-oat) token: Bearer + oauth beta header. Live list lets new
   // Claude models show up without waiting for a 9router release.
@@ -431,6 +438,23 @@ const PROVIDER_MODELS_CONFIG = {
   nebius: createOpenAIModelsConfig("https://api.studio.nebius.ai/v1/models"),
   siliconflow: createOpenAIModelsConfig("https://api.siliconflow.com/v1/models"),
   hyperbolic: createOpenAIModelsConfig("https://api.hyperbolic.xyz/v1/models"),
+  // OpenAI-style listings that need the connection key; URLs match each provider registry validateUrl.
+  baidu: createOpenAIModelsConfig("https://qianfan.baidubce.com/v2/models"),
+  bazaarlink: createOpenAIModelsConfig("https://bazaarlink.ai/api/v1/models"),
+  bluesminds: createOpenAIModelsConfig("https://api.bluesminds.com/v1/models"),
+  deeprelay: createOpenAIModelsConfig("https://api.deeprelay.ai/v1/models"),
+  featherless: createOpenAIModelsConfig("https://api.featherless.ai/v1/models"),
+  "kilo-gateway": createOpenAIModelsConfig("https://api.kilo.ai/api/gateway/models"),
+  llm7: createOpenAIModelsConfig("https://api.llm7.io/v1/models"),
+  morph: createOpenAIModelsConfig("https://api.morphllm.com/v1/models"),
+  poolside: createOpenAIModelsConfig("https://inference.poolside.ai/v1/models"),
+  // Token-plan keys (sk-sp-) only work on the token-plan host (see registry/qwencloud.js).
+  qwencloud: createOpenAIModelsConfig("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/models"),
+  sambanova: createOpenAIModelsConfig("https://api.sambanova.ai/v1/models"),
+  sensenova: createOpenAIModelsConfig("https://token.sensenova.cn/v1/models"),
+  "sensenova-intl": createOpenAIModelsConfig("https://token.sensenova.ai/v1/models"),
+  tencent: createOpenAIModelsConfig("https://api.hunyuan.cloud.tencent.com/v1/models"),
+  "xiaomi-mimo": createOpenAIModelsConfig("https://api.xiaomimimo.com/v1/models"),
   ollama: { customResolver: async (connection) => {
     const result = await resolveOllamaCloudModels(connection);
     if (!result) return { error: "Ollama Cloud catalog unavailable", status: 502 };
