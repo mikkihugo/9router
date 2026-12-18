@@ -29,6 +29,7 @@ import { resolveKimiModels, mergeCuratedKimiModels } from "open-sse/services/kim
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
+import { resolveMuseModels } from "open-sse/services/museModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
@@ -281,6 +282,13 @@ const LIVE_MODEL_RESOLVERS = {
     });
     if (!result?.models?.length) return null;
     return { models: mergeCuratedKimiModels(result.models, PROVIDER_MODELS.kimi || []) };
+  },
+  muse: async (conn, options) => {
+    const result = await resolveMuseModels(
+      { accessToken: conn.accessToken, apiKey: conn.apiKey },
+      { signal: options?.signal, proxyOptions: options?.proxyOptions },
+    );
+    return result.models.length ? { models: result.models } : null;
   },
   cursor: async (conn) => {
     const result = await resolveCursorModels({

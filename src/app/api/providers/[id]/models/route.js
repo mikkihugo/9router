@@ -21,6 +21,7 @@ import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js"
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { resolveChatgptModels } from "open-sse/services/chatgptModels.js";
+import { resolveMuseModels } from "open-sse/services/museModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
@@ -220,13 +221,19 @@ function buildQoderModelsResolver(providerId) {
 
 // Provider models endpoints configuration
 const PROVIDER_MODELS_CONFIG = {
-  "muse": {
-    url: "https://api.meta.ai/v1/models",
-    method: "GET",
-    headers: { "Content-Type": "application/json", "x-api-version": "1.0.0" },
-    authHeader: "Authorization",
-    authPrefix: "Bearer ",
-    parseResponse: (data) => data.data || [],
+  muse: {
+    customResolver: async (connection) => {
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      const result = await resolveMuseModels(
+        { accessToken: connection.accessToken, apiKey: connection.apiKey },
+        { forceRefresh: true, proxyOptions: proxy },
+      );
+      if (result.models.length) return { models: result.models };
+      return {
+        models: getStaticProviderModels("muse"),
+        warning: result.warning || "Muse returned no live models; using static catalog.",
+      };
+    },
   },
   // OAuth (sk-ant-oat) token: Bearer + oauth beta header. Live list lets new
   // Claude models show up without waiting for a 9router release.
