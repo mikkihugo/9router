@@ -155,4 +155,76 @@ describe("claude-settings MCP server management", () => {
     expect(servers["9router-search"]).toBeUndefined();
     expect(servers["other-server"]).toEqual({ type: "stdio", command: "foo" });
   });
+
+  it("saves the compact model without dropping the search MCP", async () => {
+    const res = await post({
+      env: {
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:20128/v1",
+        ANTHROPIC_AUTH_TOKEN: "sk-test",
+        ANTHROPIC_CUSTOM_HEADERS: "X-User-Header: keep",
+      },
+      exaMcpEnabled: true,
+      searchMcpEnabled: true,
+      searchCombo: "my combo",
+      compactModel: "xai/grok-4.7",
+    });
+
+    expect(res.status).toBe(200);
+    const settings = JSON.parse(files[SETTINGS_PATH]);
+    expect(settings.env.ANTHROPIC_CUSTOM_HEADERS).toContain("X-User-Header: keep");
+    expect(settings.env.ANTHROPIC_CUSTOM_HEADERS).toContain("x-9router-compact-model: xai/grok-4.7");
+    expect(settings.precomputeCompactionEnabled).toBe(false);
+    const servers = readClaudeJson().mcpServers;
+    expect(servers.exa).toEqual({ type: "http", url: "https://exa.example/mcp" });
+    expect(servers["9router-search"].url).toBe("http://127.0.0.1:20128/v1/mcp?combo=my%20combo");
+    expect(servers["9router-search"].headers).toEqual({ Authorization: "Bearer sk-test" });
+  });
+
+  it("rejects an invalid compact model without modifying either settings file", async () => {
+    const settingsBefore = files[SETTINGS_PATH];
+    const claudeJsonBefore = files[CLAUDE_JSON_PATH];
+    const res = await post({
+      env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:20128/v1" },
+      exaMcpEnabled: true,
+      searchMcpEnabled: true,
+      compactModel: "bad\nheader",
+    });
+
+    expect(res.status).toBe(400);
+    expect(files[SETTINGS_PATH]).toBe(settingsBefore);
+    expect(files[CLAUDE_JSON_PATH]).toBe(claudeJsonBefore);
+  });
+
+  it("restores compact settings while clearing injected MCP servers", async () => {
+    files[SETTINGS_PATH] = JSON.stringify({
+      env: {
+        ANTHROPIC_CUSTOM_HEADERS: "X-User-Header: keep\nx-9router-compact-model: xai/grok-4.7",
+        CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1",
+      },
+      precomputeCompactionEnabled: false,
+      _9routerCompactRestore: { hints: "0", precompute: true },
+    });
+    files[CLAUDE_JSON_PATH] = JSON.stringify({
+      mcpServers: {
+        exa: { type: "http", url: "https://exa.example/mcp" },
+        "9router-search": { type: "http", url: "http://127.0.0.1:20128/v1/mcp" },
+        "other-server": { type: "stdio", command: "foo" },
+      },
+    });
+
+    const { DELETE } = await import("../../src/app/api/cli-tools/claude-settings/route.js");
+    const res = await DELETE();
+
+    expect(res.status).toBe(200);
+    const settings = JSON.parse(files[SETTINGS_PATH]);
+    expect(settings.env.ANTHROPIC_CUSTOM_HEADERS).toBe("X-User-Header: keep");
+    expect(settings.env.CLAUDE_CODE_GATEWAY_HINT_HEADERS).toBe("0");
+    expect(settings.precomputeCompactionEnabled).toBe(true);
+    expect(settings._9routerCompactRestore).toBeUndefined();
+    const servers = readClaudeJson().mcpServers;
+    expect(servers.exa).toBeUndefined();
+    expect(servers["9router-search"]).toBeUndefined();
+    expect(servers["other-server"]).toEqual({ type: "stdio", command: "foo" });
+  });
+
 });
