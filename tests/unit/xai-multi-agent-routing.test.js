@@ -95,10 +95,28 @@ const CHAT_RESPONSE_BODY = {
 // report the URL and the body that went on the wire.
 async function requestUpstream(model, sourceFormat = "openai") {
   fetchStub.mockReset();
-  fetchStub.mockImplementation(async (url) => new Response(
-    JSON.stringify(String(url).endsWith("/responses") ? RESPONSES_RESPONSE_BODY : CHAT_RESPONSE_BODY),
-    { status: 200, headers: { "content-type": "application/json" } },
-  ));
+  // The translator pins stream:true on the Responses wire, and xAI then
+  // answers with SSE; a non-streaming body answers JSON.
+  fetchStub.mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/responses")) {
+      return new Response(JSON.stringify(CHAT_RESPONSE_BODY), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (JSON.parse(options.body).stream === true) {
+      const completed = { type: "response.completed", response: RESPONSES_RESPONSE_BODY };
+      const events = [
+        { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", status: "in_progress", content: [] } },
+        { type: "response.content_part.added", item_id: "msg_1", output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] } },
+        { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, content_index: 0, delta: "ok" },
+        { type: "response.output_text.done", item_id: "msg_1", output_index: 0, content_index: 0, text: "ok" },
+        completed,
+      ];
+      return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    return new Response(JSON.stringify(RESPONSES_RESPONSE_BODY), { status: 200, headers: { "content-type": "application/json" } });
+  });
 
   const body = sourceFormat === "openai-responses"
     ? {
@@ -191,6 +209,14 @@ describe("xAI multi-agent routing (via the real handleChatCore and executor)", (
       expect(sentBody.messages).toBeUndefined();
     },
   );
+
+  it("test_multi_agent_model_when_a_chat_client_asks_for_it_gets_a_chat_completion_back", async () => {
+    const { result } = await requestUpstream("grok-4.20-multi-agent");
+    const completion = await result.response.json();
+    expect(completion.object).toBe("chat.completion");
+    expect(completion.choices[0].message.role).toBe("assistant");
+    expect(completion.output).toBeUndefined();
+  });
 
   it("test_regular_grok_model_when_a_chat_client_asks_for_it_stays_on_chat_completions", async () => {
     const { result, url, sentBody } = await requestUpstream("grok-4.7");

@@ -26,6 +26,10 @@ describe("Kimi Code K3.1 context metadata (#5605)", () => {
     expect(getModelsByProviderId("kimi").find(model => model.id === id)).toBeDefined();
   });
 
+  it("test_kimi_for_coding_when_resolved_has_the_live_one_million_token_window", () => {
+    expect(getCapabilitiesForModel("kimi", "kimi-for-coding").contextWindow).toBe(1048576);
+  });
+
   it("advertises the correct context length to OpenAI-compatible model clients", async () => {
     const models = await buildModelsList(["llm"], { skipDynamicFetch: true });
     for (const id of ["k3.1-pro", "k3.1-pro-highspeed"]) {

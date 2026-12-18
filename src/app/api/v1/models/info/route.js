@@ -78,7 +78,7 @@ async function lookup(fullId, requestedKind) {
   }
 
   // Web search/fetch — virtual model id "search" / "fetch"
-  if (requestedModelId === "search" && providerInfo?.searchConfig) {
+  if (requestedModelId === "search" && (providerInfo?.searchConfig || providerInfo?.searchViaChat)) {
     return buildInfo({
       alias, providerId, kind: "webSearch", providerInfo,
       model: { id: "search", name: `${providerInfo.name} Search`, params: ["query", "max_results", "country", "language", "time_range", "domain_filter", "search_type"] },
