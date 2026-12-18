@@ -98,3 +98,7 @@ This is a plain Git repository and a GitHub fork (`origin` = `decolua/9router` u
 - Work in a worktree under `.worktrees/` on a new branch; never overwrite existing fork branches.
 - Publish with `git push fork <branch>` and open pull requests on GitHub with `gh pr create --repo mikkihugo/9router`.
 - Hydra builds and checks the fork revision; do not add a second build authority on GitHub Actions.
+
+## Keep this fork small
+
+The fork tracks upstream closely. Change it only to fix bugs or to add dynamic model discovery with correct metadata (live catalogs, capabilities, limits, prices). Prefer incoming upstream code in merge conflicts and keep a fork-specific change only when it fixes a bug or has a real consumer and tests. Do not add features, UI or hand-maintained model lists on the fork; static registry entries only matter for routing, since `/v1/models` is the published catalog.
