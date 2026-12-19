@@ -1,6 +1,7 @@
 # Unreleased (fork)
 
 ## Features
+- **Ollama**: Cloud is native `/api/chat` again, identical to upstream; the `/v1` chat and Responses transports and the Responses default are dropped. Static fallback ids carrying `:cloud` now resolve through `/v1/models/info` while the catalog is down.
 - **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only the multi-agent family on Responses.
 
 ## Fixes
