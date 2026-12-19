@@ -1,9 +1,7 @@
-// OLLAMA SERVER (role 2 of the map at the top of open-sse/services/ollamaServer.js):
-// model details for POST /api/show and the /api/tags details block.
-// OLLAMA SERVER side (the gateway answers as an Ollama server; not Ollama Cloud, see
-// ollamaCloudModels.js, and not the ollama-local provider): the model details for
-// Ollama-compatible model details (POST /api/show and the details block of
-// /api/tags), built from the entries of 9router's own /v1/models list. Only what
+// OLLAMA SERVER (role 2 of the map at the top of open-sse/services/ollamaServer.js; not
+// Ollama Cloud, see ollamaCloudModels.js, and not the ollama-local provider): model
+// details for POST /api/show and the details block of /api/tags, built from the
+// entries of 9router's own /v1/models list. Only what
 // the gateway really knows is filled in: the context window and the capabilities.
 // Fields Ollama defines but a gateway cannot know (size, digest, quantization) are
 // empty strings, which is what Ollama itself returns for an unknown value.
