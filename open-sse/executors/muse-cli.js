@@ -1,6 +1,6 @@
 /**
  * MuseCliExecutor — runs text-only `muse/<model>` turns through Meta's official
- * `@muse-code/sdk` against a long-lived `muse serve` host over MSP.
+ * `@muse-code/sdk` against the shared `muse serve` host (`services/museCliHost.js`).
  *
  * Purpose: let operators use their local Muse Code CLI sign-in without minting or
  * storing Meta API keys in 9router. Consumer: `MuseExecutor` for `muse` connections
@@ -9,9 +9,6 @@
  * (`responseFormat: "openai"`). Client tools are rejected with HTTP 400.
  * Tests: `tests/unit/muse-cli-provider.test.js`, `tests/unit/muse-cli-lazy-import.test.js`.
  */
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { BaseExecutor } from "./base.js";
 import { HTTP_STATUS, MUSE_CLI_CONFIG } from "../config/runtimeConfig.js";
 import { FORMATS } from "../translator/formats.js";
@@ -23,49 +20,13 @@ import { SSE_DONE, SSE_HEADERS } from "../utils/sseConstants.js";
 import {
   MUSE_CLI_BASE_URL,
   hasUnsupportedMuseCliTools,
-  loadMuseSdk,
 } from "../services/museCli.js";
+import { ensureMuseCliHost } from "../services/museCliHost.js";
 
-const CLIENT_INFO = Object.freeze({ name: "ninerouter", version: "1.0.0" });
-// Most restrictive posture that still serves text turns: empty non-repo workspace,
-// no workspace writes, no shell, no interactive user-input prompts, memory-only
-// sessions, and fail-closed approval mode with no approval handler registered.
-const SERVE_ARGS = Object.freeze([
-  "serve",
-  "--trust-workspace",
-  "--disable-write",
-  "--disable-shell",
-  "--disable-request-user-input",
-  "--no-session-log",
-]);
-const SPAWN_CAPABILITIES = Object.freeze({ requestedCapabilities: [], userInputDialogs: false });
-const APPROVAL_MODE = "denyUnmatched";
-const WORKSPACE_PREFIX = "9router-muse-workspace-";
 const ERROR_MESSAGE_MAX_CHARS = 1000;
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 const EFFORT_ALIASES = Object.freeze({ off: "none", max: "ultra" });
 const VALID_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "ultra"]);
-
-let sharedHost = null;
-let sharedHostPromise = null;
-let sharedWorkspaceDir = null;
-
-function ensureWorkspaceDir() {
-  if (!sharedWorkspaceDir) {
-    sharedWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), WORKSPACE_PREFIX));
-  }
-  return sharedWorkspaceDir;
-}
-
-function removeWorkspaceDir(dir = sharedWorkspaceDir) {
-  if (!dir) return;
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch {
-    // Best-effort cleanup of an empty temp directory.
-  }
-  if (sharedWorkspaceDir === dir) sharedWorkspaceDir = null;
-}
 
 export function isAnswerTextDelta(field) {
   return field === undefined || field === "text";
@@ -155,148 +116,6 @@ function pickFinalAnswerText(session, itemId, streamedText) {
     return item.text;
   }
   return streamedText;
-}
-
-// One `muse serve` host per 9router process, reusing sessions by conversation key
-// and serializing turns per session (concurrent same-session turns hang the host).
-class MuseCliHost {
-  constructor(client, workspaceRoot) {
-    this.client = client;
-    this.workspaceRoot = workspaceRoot;
-    this.sessions = new Map();
-    this.dead = false;
-    this.onInvalidate = null;
-  }
-
-  invalidate() {
-    this.dead = true;
-    this.sessions.clear();
-    // Only clear the shared slot if it still points at THIS host (not a respawn).
-    if (this.onInvalidate) this.onInvalidate(this);
-  }
-
-  async getSession(key, modelId) {
-    const cached = this.sessions.get(key);
-    if (cached && !cached.session.fold?.ephemeralSessionDiscarded) {
-      if (cached.modelId !== modelId && modelId) {
-        await cached.session.setModel({ modelId });
-        cached.modelId = modelId;
-      }
-      return cached;
-    }
-    this.sessions.delete(key);
-    const session = await this.client.startSession({
-      workspaceRoot: this.workspaceRoot,
-      ...(modelId ? { modelId } : {}),
-      approvalMode: APPROVAL_MODE,
-    });
-    const entry = new MuseCliSessionEntry(session, modelId);
-    while (this.sessions.size >= MUSE_CLI_CONFIG.maxSessions) {
-      this.sessions.delete(this.sessions.keys().next().value);
-    }
-    this.sessions.set(key, entry);
-    return entry;
-  }
-
-  async close() {
-    this.invalidate();
-    try {
-      await this.client.close?.();
-    } catch {
-      // Shutdown is best-effort; the SDK escalates stdin EOF → SIGTERM → SIGKILL.
-    }
-  }
-}
-
-class MuseCliSessionEntry {
-  constructor(session, modelId) {
-    this.session = session;
-    this.modelId = modelId;
-    this.tail = Promise.resolve();
-  }
-
-  async acquire(signal) {
-    let releaseNext;
-    const next = new Promise((resolve) => { releaseNext = resolve; });
-    const previous = this.tail;
-    this.tail = previous.then(() => next);
-    if (signal?.aborted) {
-      releaseNext();
-      throwIfAborted(signal);
-    }
-    if (signal) {
-      await new Promise((resolve, reject) => {
-        const onAbort = () => reject(createAbortError());
-        signal.addEventListener("abort", onAbort, { once: true });
-        previous.then(() => {
-          signal.removeEventListener("abort", onAbort);
-          resolve();
-        }, reject);
-      }).catch((err) => {
-        releaseNext();
-        throw err;
-      });
-    } else {
-      await previous;
-    }
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      releaseNext();
-    };
-  }
-}
-
-async function spawnSharedHost() {
-  const { MuseClient } = await loadMuseSdk();
-  const workspaceRoot = ensureWorkspaceDir();
-  const client = await MuseClient.spawn({
-    ...(MUSE_CLI_CONFIG.binary ? { museBin: MUSE_CLI_CONFIG.binary } : {}),
-    args: [...SERVE_ARGS],
-    cwd: workspaceRoot,
-    clientInfo: { ...CLIENT_INFO },
-    capabilities: { ...SPAWN_CAPABILITIES },
-    shutdownTimeoutMs: MUSE_CLI_CONFIG.shutdownTimeoutMs,
-    signal: AbortSignal.timeout(MUSE_CLI_CONFIG.startupTimeoutMs),
-  });
-  const host = new MuseCliHost(client, workspaceRoot);
-  host.onInvalidate = (deadHost) => {
-    if (sharedHost === deadHost) {
-      sharedHost = null;
-      sharedHostPromise = null;
-    }
-    removeWorkspaceDir(deadHost.workspaceRoot);
-  };
-  client.closed?.then?.(() => host.invalidate());
-  return host;
-}
-
-function ensureSharedHost() {
-  if (sharedHost && !sharedHost.dead) return Promise.resolve(sharedHost);
-  if (!sharedHostPromise) {
-    sharedHostPromise = spawnSharedHost().then((host) => {
-      sharedHost = host;
-      return host;
-    }).catch((error) => {
-      sharedHostPromise = null;
-      removeWorkspaceDir();
-      throw error;
-    });
-  }
-  return sharedHostPromise;
-}
-
-/** Test-only reset: closes any spawned host and removes the temp workspace. */
-export async function resetMuseCliStateForTests() {
-  const pending = sharedHostPromise;
-  sharedHost = null;
-  sharedHostPromise = null;
-  if (pending) {
-    const host = await pending.catch(() => null);
-    await host?.close();
-  }
-  removeWorkspaceDir();
 }
 
 function createChunkWriter(controller, model) {
@@ -464,7 +283,7 @@ export class MuseCliExecutor extends BaseExecutor {
     let host;
     let entry;
     try {
-      host = await ensureSharedHost();
+      host = await ensureMuseCliHost();
       entry = await host.getSession(sessionKeyFor(credentials, providerSessionId), upstreamModel);
     } catch (error) {
       throwIfAborted(signal);

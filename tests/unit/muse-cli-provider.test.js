@@ -2,6 +2,7 @@
 // (`providerSpecificData.authMode === "muse-cli"`). Drives the real handleChatCore
 // routing, translation and stream pipeline with only `@muse-code/sdk` mocked —
 // no `muse` process, no network, no subscription tokens spent.
+import fs from "node:fs";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { spawnMock, listModelsMock, closeMock } = vi.hoisted(() => ({
@@ -37,8 +38,10 @@ vi.mock("@/lib/usageDb.js", () => ({
 
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const { resolveTransport } = await import("../../open-sse/services/provider.js");
-const { resetMuseCliStateForTests } = await import("../../open-sse/executors/muse-cli.js");
+const { resetMuseCliHostForTests } = await import("../../open-sse/services/museCliHost.js");
 const { resolveMuseCliModels } = await import("../../open-sse/services/museCliModels.js");
+const { MUSE_CLI_CONFIG } = await import("../../open-sse/config/runtimeConfig.js");
+const { MUSE_CLI_TRANSPORT, isMuseCliConnection } = await import("../../open-sse/services/museCli.js");
 
 const CLI_CREDENTIALS = () => ({
   authType: "apikey",
@@ -109,7 +112,7 @@ describe("muse-cli transport selection", () => {
 describe("muse-cli text-only execution (mocked SDK)", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    await resetMuseCliStateForTests();
+    await resetMuseCliHostForTests();
   });
 
   it("streams agentMessage text deltas as OpenAI chat SSE and skips reasoning deltas", async () => {
@@ -319,10 +322,92 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       thinking_levels: ["low", "high", "max"],
     }]);
 
-    await resetMuseCliStateForTests();
+    await resetMuseCliHostForTests();
     spawnMock.mockRejectedValue(new Error("muse binary not found"));
     const fallback = await resolveMuseCliModels();
     expect(fallback.length).toBeGreaterThan(0);
     expect(fallback.some((m) => m.id === "muse-spark-1.3")).toBe(true);
+  });
+
+  it("probes models with every restrictive flag, an empty non-CWD workspace, and the shared turn host", async () => {
+    const gatewayCwd = process.cwd();
+    const { sendUserTurn } = mockSdkSession({
+      turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }),
+      models: [{ modelId: "muse-spark-1.3", displayLabel: "Muse Spark 1.3" }],
+    });
+
+    const models = await resolveMuseCliModels();
+    expect(models.map((m) => m.id)).toEqual(["muse-spark-1.3"]);
+
+    const result = await handleChatCore({
+      body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: "openai",
+      log: silentLog,
+    });
+    await result.response.text();
+
+    expect(sendUserTurn).toHaveBeenCalledTimes(1);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    const spawnOpts = spawnMock.mock.calls[0][0];
+    for (const flag of [
+      "serve",
+      "--trust-workspace",
+      "--disable-write",
+      "--disable-shell",
+      "--disable-request-user-input",
+      "--no-session-log",
+    ]) {
+      expect(spawnOpts.args).toContain(flag);
+    }
+    expect(typeof spawnOpts.cwd).toBe("string");
+    expect(spawnOpts.cwd).not.toBe(gatewayCwd);
+    expect(fs.readdirSync(spawnOpts.cwd)).toEqual([]);
+  });
+
+  it("closes the evicted session when the session cache exceeds maxSessions", async () => {
+    const previousMax = MUSE_CLI_CONFIG.maxSessions;
+    MUSE_CLI_CONFIG.maxSessions = 1;
+    try {
+      const leaveA = vi.fn(async () => ({}));
+      const leaveB = vi.fn(async () => ({}));
+      const turn = makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] });
+      const startSession = vi.fn()
+        .mockResolvedValueOnce({ sessionId: "sess-a", sendUserTurn: vi.fn(async () => turn), setModel: vi.fn(), leave: leaveA })
+        .mockResolvedValueOnce({ sessionId: "sess-b", sendUserTurn: vi.fn(async () => turn), setModel: vi.fn(), leave: leaveB });
+      spawnMock.mockResolvedValue({ startSession, listModels: listModelsMock, close: closeMock });
+
+      const runFor = async (sessionId) => {
+        const body = { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] };
+        const res = await handleChatCore({
+          body,
+          modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+          credentials: CLI_CREDENTIALS(),
+          clientRawRequest: { endpoint: "/v1/chat/completions", headers: { "x-session-id": sessionId }, body },
+          connectionId: "conn-muse-cli",
+          sourceFormatOverride: "openai",
+          log: silentLog,
+        });
+        await res.response.text();
+      };
+
+      await runFor("conv-a");
+      expect(leaveA).not.toHaveBeenCalled();
+      await runFor("conv-b");
+
+      expect(startSession).toHaveBeenCalledTimes(2);
+      expect(leaveA).toHaveBeenCalledWith({ stop: true });
+      expect(leaveB).not.toHaveBeenCalled();
+    } finally {
+      MUSE_CLI_CONFIG.maxSessions = previousMax;
+    }
+  });
+
+  it("recognizes muse-cli only via providerSpecificData.authMode and keeps transport free of dead fields", () => {
+    expect(isMuseCliConnection({ authType: "muse-cli", providerSpecificData: {} })).toBe(false);
+    expect(isMuseCliConnection({ providerSpecificData: { authMode: "muse-cli" } })).toBe(true);
+    expect(MUSE_CLI_TRANSPORT).toEqual({ format: "openai", baseUrl: "muse-cli://sdk" });
   });
 });

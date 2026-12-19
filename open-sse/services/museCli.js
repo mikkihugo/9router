@@ -10,7 +10,6 @@ export const MUSE_CLI_BASE_URL = "muse-cli://sdk";
 export const MUSE_CLI_TRANSPORT = Object.freeze({
   format: FORMATS.OPENAI,
   baseUrl: MUSE_CLI_BASE_URL,
-  executor: "muse-cli",
 });
 
 const TOOL_ITEM_TYPES = new Set([
@@ -21,8 +20,7 @@ const TOOL_ITEM_TYPES = new Set([
 ]);
 
 export function isMuseCliConnection(connection) {
-  return connection?.providerSpecificData?.authMode === MUSE_CLI_AUTH_MODE
-    || connection?.authType === MUSE_CLI_AUTH_MODE;
+  return connection?.providerSpecificData?.authMode === MUSE_CLI_AUTH_MODE;
 }
 
 // Lazy by contract: importing this module (or any executor/registry) must never

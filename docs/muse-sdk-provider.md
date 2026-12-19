@@ -31,7 +31,9 @@ No impersonation, captured client payloads, or tool renaming is used.
   Local Muse Code CLI**. `POST /api/providers` and `/api/providers/validate` accept the keyless
   mode; Validate/Test and model listing run `model/list` (a query, never a turn — zero tokens).
   Saving an API key onto a `muse-cli` connection via `PUT /api/providers/[id]` clears
-  `authMode` and switches it back to HTTP.
+  `authMode` and switches it back to HTTP. Any caller of the protected dashboard API can
+  select `muse-cli` (same trust boundary as creating any other provider connection; dashboard
+  authentication/authorization is unchanged).
 - **Recommendation (default unchanged):** keep existing Meta OAuth connections on HTTP by
   default and make `muse-cli` an explicit per-connection opt-in. Auto-switching existing OAuth
   accounts on upgrade would silently spawn local subprocesses and drop Responses-only features
@@ -73,14 +75,18 @@ No impersonation, captured client payloads, or tool renaming is used.
 
 ## Process, session, and security lifecycle
 
-- **Host:** one `muse serve` process per 9router Node process, spawned lazily on the first
-  `muse-cli` turn (`sharedHostPromise`), reused across requests.
+- **Host:** one `muse serve` process per 9router Node process (`open-sse/services/museCliHost.js`),
+  spawned lazily and shared by both turns and `model/list` probes (Validate/Test and model
+  listing reuse the running host rather than spawning a second ~515 MB CLI process).
 - **Workspace:** a dedicated empty directory created with `fs.mkdtempSync(os.tmpdir() +
-  "/9router-muse-workspace-")` — never a repository — removed when the host exits.
+  "/9router-muse-workspace-")` — never a repository, and never the gateway's `process.cwd()` —
+  removed when the host exits.
 - **Sessions:** cached per `connectionId:providerSessionId` (LRU cap 64). Model changes call
-  `session.setModel({ modelId })`; discarded/ephemeral sessions are reopened with the full
-  folded text prompt. Turns on one session are strictly serialized (`MuseCliSessionEntry.acquire`)
-  until the stream finishes or is cancelled, because concurrent same-session turns hang the host.
+  `session.setModel({ modelId })`; evicted (LRU), discarded, or host-closed sessions are released
+  with `session.leave({ stop: true })` so loaded transcripts and background work do not leak.
+  Discarded/ephemeral sessions are reopened with the full folded text prompt. Turns on one session
+  are strictly serialized (`MuseCliSessionEntry.acquire`) until the stream finishes or is
+  cancelled, because concurrent same-session turns hang the host.
 - **Crash / restart:** `client.closed` or `MuseHostDiedError` invalidates the host and session
   cache; the next request spawns a fresh host.
 - **Timeouts & abort:** `MUSE_CLI_STARTUP_TIMEOUT_MS` (default 60s), `MUSE_CLI_CATALOG_TIMEOUT_MS`
@@ -89,7 +95,9 @@ No impersonation, captured client payloads, or tool renaming is used.
 - **Security flags (most restrictive posture that serves text):**
   - `--trust-workspace`: prevents an interactive trust prompt; grants no repo rules because the
     workspace is an empty dedicated directory.
-  - `--disable-write`: disables Muse's non-shell workspace file writes.
+  - `--disable-write`: disables Muse's non-shell workspace file writes. Muse's own **read** tool
+    stays enabled (needed for normal context gathering), scoped by Muse's workspace guards to
+    the dedicated empty non-repo workspace rather than the gateway directory or user repos.
   - `--disable-shell`: disables Muse's workspace shell execution.
   - `--disable-request-user-input` + `capabilities.userInputDialogs: false`: withholds interactive
     questions so a headless turn cannot block waiting for an answer.

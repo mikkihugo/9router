@@ -1,38 +1,24 @@
-import { MUSE_CLI_CONFIG } from "../config/runtimeConfig.js";
 import { getModelsByProviderId } from "../config/providerModels.js";
-import { loadMuseSdk, normalizeMuseCatalogModels } from "./museCli.js";
-
-const CLIENT_INFO = Object.freeze({ name: "ninerouter", version: "1.0.0" });
+import { normalizeMuseCatalogModels } from "./museCli.js";
+import { ensureMuseCliHost } from "./museCliHost.js";
 
 /**
- * Query the local Muse Code CLI catalog over MSP (`model/list`).
- * A query, never a turn: spends zero subscription tokens and stores no key.
+ * Query the shared local Muse Code CLI host (`model/list`) under the same
+ * restrictive flags and empty temp workspace as turns — no extra `muse serve`
+ * process and no turn (zero subscription tokens).
  */
-export async function listMuseCliModels({ spawnClient } = {}) {
+export async function listMuseCliModels() {
   try {
-    const open = spawnClient || (async () => {
-      const { MuseClient } = await loadMuseSdk();
-      return MuseClient.spawn({
-        ...(MUSE_CLI_CONFIG.binary ? { museBin: MUSE_CLI_CONFIG.binary } : {}),
-        // SDK defaults args to [] (interactive TUI); a read-only probe must serve MSP.
-        args: ["serve", "--no-session-log", "--disable-request-user-input"],
-        clientInfo: { ...CLIENT_INFO },
-        signal: AbortSignal.timeout(MUSE_CLI_CONFIG.catalogTimeoutMs),
-      });
-    });
-    const client = await open();
+    const host = await ensureMuseCliHost();
     try {
-      const result = await client.listModels();
+      const result = await host.client.listModels();
       const models = normalizeMuseCatalogModels(result?.models);
       return models.length > 0
         ? { models }
         : { models: [], error: "Muse Code CLI returned an empty model catalog" };
-    } finally {
-      try {
-        await client.close?.();
-      } catch {
-        // Closing a read-only probe host is best-effort.
-      }
+    } catch (error) {
+      if (error?.name === "MuseHostDiedError") host.invalidate();
+      throw error;
     }
   } catch (error) {
     return { models: [], error: `muse-cli: ${error?.message || String(error)}` };
