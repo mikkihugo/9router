@@ -411,10 +411,13 @@ describe("resolveXaiModels cache", () => {
 
     const first = await resolveXaiModels(credentials, { fetchFn });
     const second = await resolveXaiModels(credentials, { fetchFn });
+    // The next listing reads the rotated token from the store.
+    const rotated = await resolveXaiModels({ accessToken: "new-token", refreshToken: "refresh-token" }, { fetchFn });
 
     expect(first.models).toEqual([]);
     expect(first.warning).toContain("500");
     expect(second.warning).toBe(first.warning);
+    expect(rotated.warning).toBe(first.warning);
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(refreshProviderCredentials).toHaveBeenCalledTimes(1);
   });

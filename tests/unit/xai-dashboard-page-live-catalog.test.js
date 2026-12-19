@@ -91,7 +91,7 @@ describe("dashboard provider page live catalog", () => {
     expect(clearAt).toBeLessThan(loadAt);
     expect(warningAt).toBeGreaterThan(-1);
     expect(warningAt).toBeLessThan(loadAt);
-    expect(effect).toContain("if (!connection?.id) {\n      setLiveModels([]);");
+    expect(effect).toMatch(/if \(!connection\?\.id\) \{\s*setLiveModels\(\[\]\);/);
   });
 
   it("keeps Ollama live-only rows empty when its catalog has no models", () => {
