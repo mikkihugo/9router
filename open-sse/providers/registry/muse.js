@@ -39,6 +39,12 @@ export default {
   // the same key (https://dev.meta.ai/docs/protocols). Muse Spark reasoning
   // (incl. encrypted_content replay) only round-trips on Responses, so models
   // pin targetFormat there.
+  //
+  // Provider-wide default: every muse id rides /responses, listed or not. Meta
+  // answers 403 client_attestation_denied on Chat Completions for Muse Code
+  // subscription keys, so an id the registry does not list (muse-wonder-*, a
+  // live-catalog id, a user-added id) must not inherit the client's format.
+  defaultTargetFormat: "openai-responses",
   transports: [
     {
       format: "openai",
