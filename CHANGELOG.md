@@ -1,6 +1,7 @@
 # Unreleased (fork)
 
 ## Features
+- **ChatGPT plan**: resolve the live model roster from `GET https://api.openai.com/v1/models` with the plan token, so the dashboard provider page and `GET /v1/models` publish the models the signed-in ChatGPT account may actually pick instead of the hand-maintained registry list. Only the rows the account may pick are published (a hidden row would be advertised to clients and fail at request time), the curated registry entries stay the fallback for a failed fetch, and the roster is cached per credential so one account never sees another account's models.
 - **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only the multi-agent family on Responses.
 
 ## Fixes
