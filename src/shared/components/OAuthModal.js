@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import PropTypes from "prop-types";
 import { Modal, Button, Input } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
@@ -8,6 +8,15 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 // Providers using the dynamic-port local callback proxy.
 // Browser OAuth: popup → auto callback → auto exchange → poll-status.
 const PROXY_OAUTH_PROVIDERS = new Set(["trae", "windsurf", "zed", "google-ai-plan"]);
+
+// Browser-only values. The server snapshot keeps the first render (and the
+// hydration) stable; the client snapshot fills in the real origin afterwards.
+const subscribeToBrowser = () => () => {};
+const getIsLocalhostSnapshot = () =>
+  window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+const getIsLocalhostServerSnapshot = () => false;
+const getPlaceholderUrlSnapshot = () => `${window.location.origin}/callback?code=...`;
+const getPlaceholderUrlServerSnapshot = () => "/callback?code=...";
 
 // Providers offering a paste-token fallback (import-token flow).
 // UX warns if the IDE (which issues the token) is not installed.
@@ -50,6 +59,10 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const popupRef = useRef(null);
   const pollingAbortRef = useRef(false);
   const openedRef = useRef(false);
+  // The state of the attempt that failed. Its retry names that state, so the
+  // provider asks for consent again for the same account instead of leaving
+  // the hint behind for every other sign-in.
+  const failedAttemptStateRef = useRef(null);
   // Proxy-flow session ledger: which provider's proxy THIS modal session
   // started, and whether its stop was already sent. Every stop-proxy call is
   // gated on this — parent re-renders can never spam it, and a close stops
@@ -65,20 +78,19 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const startOAuthFlowRef = useRef(null);
   const { copied, copy } = useCopyToClipboard();
 
-  // State for client-only values to avoid hydration mismatch
-  const [isLocalhost, setIsLocalhost] = useState(false);
-  const [placeholderUrl, setPlaceholderUrl] = useState("/callback?code=...");
+  // Browser-only values, read after hydration so the server and the first
+  // client render agree.
+  const isLocalhost = useSyncExternalStore(
+    subscribeToBrowser,
+    getIsLocalhostSnapshot,
+    getIsLocalhostServerSnapshot
+  );
+  const placeholderUrl = useSyncExternalStore(
+    subscribeToBrowser,
+    getPlaceholderUrlSnapshot,
+    getPlaceholderUrlServerSnapshot
+  );
   const callbackProcessedRef = useRef(false);
-
-  // Detect if running on localhost (client-side only)
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setIsLocalhost(
-        window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
-      );
-      setPlaceholderUrl(`${window.location.origin}/callback?code=...`);
-    }
-  }, []);
 
   // Define all useCallback hooks BEFORE the useEffects that reference them
 
@@ -207,7 +219,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   }, []);
 
   // Trae/Windsurf/Zed proxy OAuth flow: dynamic-port local callback → auto exchange.
-  const startProxyFlow = useCallback(async (providerId) => {
+  const startProxyFlow = useCallback(async (providerId, reconsentState) => {
     // 1. Start the local callback server (returns a dynamic port + callback URL).
     const startRes = await fetch(`/api/oauth/${providerId}/start-proxy`);
     const startData = await startRes.json();
@@ -228,6 +240,9 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     authorizeUrl.searchParams.set("redirect_uri", startData.callbackUrl);
     // Reconnect replaces an existing grant and needs a fresh refresh token.
     if (reconnectConnectionId) authorizeUrl.searchParams.set("force_consent", "1");
+    // A retry of a failed attempt names that attempt, so the provider can ask
+    // Google for consent again for the same account.
+    if (reconsentState) authorizeUrl.searchParams.set("reconsentState", reconsentState);
     const authRes = await fetch(authorizeUrl);
     const authData = await authRes.json();
     if (!authRes.ok) {
@@ -282,7 +297,10 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       // Trae/Windsurf: proxy OAuth (browser mode) — handled by dedicated flow.
       // Paste-token mode is handled by handleManualSubmit (no /authorize call).
       if (PROXY_OAUTH_PROVIDERS.has(provider) && authMode === "browser") {
-        await startProxyFlow(provider);
+        // The failed attempt's state carries its consent hint to this retry.
+        const reconsentState = failedAttemptStateRef.current;
+        failedAttemptStateRef.current = null;
+        await startProxyFlow(provider, reconsentState);
         return;
       }
 
@@ -540,6 +558,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     if (openedRef.current) return;
     openedRef.current = true;
     setAuthData(null);
+    failedAttemptStateRef.current = null;
     setCallbackUrl("");
     setError(null);
     setIsDeviceCode(false);
@@ -608,6 +627,8 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         }
         if (data.status === "error") {
           callbackProcessedRef.current = true;
+          // The retry of this attempt asks for consent again, for this account.
+          failedAttemptStateRef.current = authData.state;
           setError(data.error || "Authentication failed");
           setStep("error");
           return;
@@ -794,7 +815,11 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
           }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
+        if (!res.ok) {
+          // The retry of this attempt asks for consent again, for this account.
+          failedAttemptStateRef.current = manualState;
+          throw new Error(data.error);
+        }
         setStep("success");
         onSuccessRef.current?.();
         return;
