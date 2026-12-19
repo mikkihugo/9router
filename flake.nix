@@ -26,7 +26,7 @@
           mv node_modules "$out/node_modules"
         '';
         outputHashMode = "recursive";
-        outputHash = "sha256-K+KdlnvAi/6abmhRvzi3Fl7JfyrmdZH11F8vyzsO54g=";
+        outputHash = "sha256-j47pSQiXBQomaa+DNH2ihVOJyqhkdVTiQuZN8D8KeAE=";
       };
       gateway = pkgs.stdenvNoCC.mkDerivation {
         pname = "9router-standalone";
