@@ -78,6 +78,19 @@ function rememberCatalog(token, models) {
   }
 }
 
+// A failed discovery is remembered for a short cooldown. The map is capped like
+// the catalog cache: credentials that fail once and never return must not grow
+// it without bound.
+function rememberFailure(key, warning) {
+  const now = Date.now();
+  pruneExpiredCatalogs(now);
+  failureCache.delete(key);
+  failureCache.set(key, { until: now + FAILURE_COOLDOWN_MS, warning });
+  while (failureCache.size > MAX_CACHED_ACCOUNTS) {
+    failureCache.delete(failureCache.keys().next().value);
+  }
+}
+
 // Error messages can quote response bodies, addresses or proxy credentials, so
 // only the category is reported.
 function describeFailure(error) {
@@ -349,7 +362,7 @@ export async function resolveXaiModels(credentials, options = {}) {
     return { models: [], warning: `xAI model discovery failed: ${describeFailure(error)}` };
   } })().then((result) => {
     if (result.models.length) failureCache.delete(key);
-    else failureCache.set(key, { until: Date.now() + FAILURE_COOLDOWN_MS, warning: result.warning });
+    else rememberFailure(key, result.warning);
     return result;
   }).finally(() => inFlightDiscoveries.delete(key));
   inFlightDiscoveries.set(key, discovery);
