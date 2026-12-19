@@ -169,8 +169,9 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
     }
   }
 
-  // Provider wire tool-name prefix (Muse Code OAuth subscription keys on the
-  // Responses wire). Pay-as-you-go keys (apiKey without accessToken) are exempt.
+  // Provider wire tool-name alias (Muse Code OAuth subscription keys on the
+  // Responses wire): only reserved builtin names are aliased. Pay-as-you-go
+  // keys (apiKey without accessToken) are exempt.
   const toolNamePrefix = PROVIDERS[provider]?.quirks?.toolNamePrefix;
   if (toolNamePrefix && targetFormat === FORMATS.OPENAI_RESPONSES && credentials?.accessToken && !credentials?.apiKey) {
     const prefixed = prefixResponsesToolNames(result, toolNamePrefix);

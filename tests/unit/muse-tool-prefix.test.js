@@ -1,10 +1,14 @@
 /**
  * Muse Code subscription keys (OAuth device-code login) get 403
  * client_attestation_denied from Meta's Responses API when a function tool uses
- * one of Meta's reserved built-in names (bash, shell, read_file, update_plan…).
- * Prefixing declared function tool names with "_" on the wire — and restoring
- * the caller's spelling in responses — keeps subscription keys working without
- * impersonating the Muse client.
+ * one of Meta's reserved built-in names. Only those names are aliased with "_"
+ * on the wire — and the caller's spelling is restored in responses — so
+ * subscription keys work without impersonating the Muse client while ordinary
+ * tool names keep their spelling.
+ *
+ * The reserved set is the union of two independent sources:
+ *   * cheaper-inference/OmniRoute PR #18720 (merged, v3.8.53) — eight names.
+ *   * BlockedPath/pi-meta-oauth issues #37/#39/#41 — nine names verified live.
  */
 import { describe, expect, it, vi } from "vitest";
 import "../translator/registerAll.js";
@@ -17,13 +21,28 @@ vi.mock("@/lib/usageDb.js", () => ({
 
 const { FORMATS } = await import("../../open-sse/translator/formats.js");
 const { translateRequest, translateResponse } = await import("../../open-sse/translator/index.js");
-const { ResponsesToolNameCollisionError } = await import("../../open-sse/translator/concerns/toolNamePrefix.js");
 const { createSSETransformStreamWithLogger, createPassthroughStreamWithLogger } = await import("../../open-sse/utils/stream.js");
 const { handleForcedSSEToJson } = await import("../../open-sse/handlers/chatCore/sseToJsonHandler.js");
 
 const OAUTH_CREDENTIALS = { accessToken: "LLM|test-subscription-key" };
 const API_KEY_CREDENTIALS = { apiKey: "mk-test-payg-key" };
 const MODEL = "muse-spark-1.3-contributor";
+
+// Union of the OmniRoute and BlockedPath/pi-meta-oauth lists (12 unique names).
+const RESERVED_TOOL_NAMES = [
+  "read_file",
+  "write_file",
+  "edit_file",
+  "bash",
+  "web_search",
+  "tool_search",
+  "subagent_send_message",
+  "subagent_cancel",
+  "shell",
+  "workflow",
+  "get_goal",
+  "search",
+];
 
 function chatTool(name) {
   return {
@@ -72,10 +91,24 @@ async function drainStream(stream) {
 }
 
 describe("Muse Responses tool name prefix", () => {
-  it("test_request_prefix_muse_oauth_chat_tool_sends_underscored_wire_name", () => {
-    const out = translateMuse(chatBody());
-    expect(out.tools[0].name).toBe("_bash");
-    expect(out._toolNameMap.get("_bash")).toBe("bash");
+  it("test_request_prefix_muse_oauth_unlisted_tool_name_passes_through_unchanged", () => {
+    const out = translateMuse(chatBody({ tools: [chatTool("run_command")] }));
+    expect(out.tools[0].name).toBe("run_command");
+    expect(out._toolNameMap).toBeUndefined();
+  });
+
+  it("test_request_prefix_muse_oauth_near_miss_tool_name_passes_through_unchanged", () => {
+    const out = translateMuse(chatBody({ tools: [chatTool("read_file_content")] }));
+    expect(out.tools[0].name).toBe("read_file_content");
+    expect(out._toolNameMap).toBeUndefined();
+  });
+
+  it("test_request_prefix_muse_oauth_each_reserved_tool_name_is_aliased_outbound", () => {
+    for (const name of RESERVED_TOOL_NAMES) {
+      const out = translateMuse(chatBody({ tools: [chatTool(name)] }));
+      expect(out.tools[0].name).toBe(`_${name}`);
+      expect(out._toolNameMap.get(`_${name}`)).toBe(name);
+    }
   });
 
   it("test_request_prefix_native_responses_input_prefixes_tool_without_mutating_caller_body", () => {
@@ -136,21 +169,7 @@ describe("Muse Responses tool name prefix", () => {
     expect(out.tool_choice).toEqual({ type: "function", function: { name: "_bash" } });
   });
 
-  it("test_max_tool_name_len_64_char_name_stays_unprefixed_while_63_char_name_is_prefixed", () => {
-    const name64 = "a".repeat(64);
-    const name63 = "b".repeat(63);
-    const out = translateMuse(chatBody({ tools: [chatTool(name64), chatTool(name63)] }));
-    expect(out.tools.map((t) => t.name)).toEqual([name64, `_${name63}`]);
-  });
-
-  it("test_collision_two_declared_names_mapping_to_same_wire_name_throws_clear_error", () => {
-    const short = "a".repeat(63);
-    const alreadyPrefixed = `_${short}`;
-    expect(() => translateMuse(chatBody({ tools: [chatTool(short), chatTool(alreadyPrefixed)] })))
-      .toThrow(ResponsesToolNameCollisionError);
-  });
-
-  it("test_duplicate_declaration_of_same_tool_name_does_not_throw_collision", () => {
+  it("test_duplicate_declaration_of_same_reserved_tool_name_keeps_one_alias", () => {
     const out = translateMuse(chatBody({ tools: [chatTool("bash"), chatTool("bash")] }));
     expect(out.tools.map((t) => t.name)).toEqual(["_bash", "_bash"]);
   });

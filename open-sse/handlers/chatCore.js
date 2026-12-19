@@ -1,7 +1,6 @@
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
 import { AntigravityInlineDataError } from "../translator/errors.js";
-import { ResponsesToolNameCollisionError } from "../translator/concerns/toolNamePrefix.js";
 import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
@@ -240,7 +239,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
     } catch (error) {
       if (error instanceof AntigravityInlineDataError) return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message);
-      if (error instanceof ResponsesToolNameCollisionError) return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message);
       throw error;
     }
     if (!translatedBody) {
