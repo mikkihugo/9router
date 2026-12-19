@@ -1,9 +1,8 @@
 // Live per-connection model catalogs for the provider page.
 //
 // A provider in LIVE_MODEL_CATALOG_PROVIDERS renders the catalog resolved from
-// GET /api/providers/<connectionId>/models when one arrives. A failed or empty
-// fetch leaves the curated registry rows in place, so the page always shows a
-// list.
+// GET /api/providers/<connectionId>/models. Failed or empty catalogs fall back to
+// curated rows, except Ollama where the live catalog remains authoritative.
 //
 // The page imports this module, so the decision (which providers use the live
 // catalog, what the page renders, what a failure means) is testable on its own
@@ -40,23 +39,14 @@ export const LIVE_CATALOG_FAILURE_MESSAGES = {
   },
 };
 
-// Providers whose page shows only the live catalog: the account's model allowlist
-// decides what is usable, so the curated rows never stand in for it, and an
-// empty or failed catalog renders as an empty list with its warning.
-export const LIVE_ONLY_MODEL_CATALOG_PROVIDERS = new Set(["ollama"]);
-
-export function rendersOnlyLiveModelCatalog(providerId) {
-  return LIVE_ONLY_MODEL_CATALOG_PROVIDERS.has(providerId);
-}
-
 export function usesLiveModelCatalog(providerId) {
   return LIVE_MODEL_CATALOG_PROVIDERS.has(providerId);
 }
 
-// The rows the page renders: the live catalog when one arrived, the curated
-// rows otherwise.
+// Render live rows when available. Ollama is live-only; all other listed
+// providers keep curated rows as the offline fallback.
 export function selectModelRows({ providerId, liveModels, curatedRows }) {
-  if (rendersOnlyLiveModelCatalog(providerId)) return Array.isArray(liveModels) ? liveModels : [];
+  if (providerId === "ollama" && Array.isArray(liveModels)) return liveModels;
   if (usesLiveModelCatalog(providerId) && Array.isArray(liveModels) && liveModels.length > 0) {
     return liveModels;
   }

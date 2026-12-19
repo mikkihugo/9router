@@ -33,7 +33,6 @@ import {
   LIVE_CATALOG_FAILURE_MESSAGES,
   LIVE_CATALOG_WARNING_PROVIDERS,
   loadLiveCatalog,
-  rendersOnlyLiveModelCatalog,
   selectModelRows,
   usesLiveModelCatalog,
 } from "./liveModelCatalog";
@@ -525,7 +524,7 @@ export default function ProviderDetailPage() {
     let cancelled = false;
     // Rows discovered under another account must not stay selectable while the
     // new connection's catalog loads.
-    if (rendersOnlyLiveModelCatalog(providerId) || providerId === "xai") setLiveModels([]);
+    if (providerId === "ollama" || providerId === "xai") setLiveModels([]);
     if (surfacesWarning) setLiveModelsError(null);
     loadLiveCatalog({ providerId, connectionId: connection.id })
       .then(({ models, warning }) => {

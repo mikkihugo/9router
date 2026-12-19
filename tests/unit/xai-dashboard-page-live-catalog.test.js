@@ -74,4 +74,25 @@ describe("dashboard provider page live catalog", () => {
     expect(page).toContain("selectModelRows");
     expect(page).toContain("loadLiveCatalog");
   });
+
+  it("test_page_source_when_the_connection_changes_clears_live_rows_before_the_refetch", () => {
+    // The effect cannot be rendered here (no DOM test environment), so this
+    // guards its source: the previous account's rows and warning are cleared
+    // synchronously, before loadLiveCatalog resolves for the new connection.
+    const page = readFileSync(
+      new URL("../../src/app/(dashboard)/dashboard/providers/[id]/page.js", import.meta.url),
+      "utf8",
+    );
+    const effect = page.slice(page.indexOf("usesLiveModelCatalog(providerId)) return;"));
+    const clearAt = effect.indexOf('if (providerId === "ollama" || providerId === "xai") setLiveModels([]);');
+    const loadAt = effect.indexOf("loadLiveCatalog({ providerId, connectionId: connection.id })");
+    expect(clearAt).toBeGreaterThan(-1);
+    expect(clearAt).toBeLessThan(loadAt);
+    expect(effect).toContain("if (!connection?.id) {\n      setLiveModels([]);");
+  });
+
+  it("keeps Ollama live-only rows empty when its catalog has no models", () => {
+    expect(selectModelRows({ providerId: "ollama", liveModels: [], curatedRows: CURATED_ROWS })).toEqual([]);
+  });
+
 });
