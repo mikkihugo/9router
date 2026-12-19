@@ -20,7 +20,11 @@ import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js"
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { resolveMuseModels } from "open-sse/services/museModels.js";
-import { KEYED_OPENAI_MODELS_URL_BY_PROVIDER } from "open-sse/services/keyedOpenAiModels.js";
+import {
+  KEYED_OPENAI_MODELS_URL_BY_PROVIDER,
+  isListingProxyUnusable,
+  resolveKeyedOpenAiModels,
+} from "open-sse/services/keyedOpenAiModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
@@ -118,6 +122,18 @@ const createOpenAIModelsConfig = (url) => ({
   authHeader: "Authorization",
   authPrefix: "Bearer ",
   parseResponse: parseOpenAIStyleModels
+});
+
+const createKeyedModelsConfig = (providerId) => ({
+  customResolver: async (connection) => {
+    const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+    if (isListingProxyUnusable(proxy)) {
+      return { models: getStaticProviderModels(providerId), warning: `${providerId} proxy settings unavailable; using static catalog.` };
+    }
+    const result = await resolveKeyedOpenAiModels(providerId, connection, { forceRefresh: true, proxyOptions: proxy });
+    if (result.models.length) return { models: result.models };
+    return { models: getStaticProviderModels(providerId), warning: result.warning };
+  },
 });
 
 const normalizeRoutedNousModels = (data) => normalizeNousModels(data).map((model) => ({
@@ -223,6 +239,10 @@ const PROVIDER_MODELS_CONFIG = {
   muse: {
     customResolver: async (connection) => {
       const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      // Do not send the token directly (#4333); show the static list.
+      if (isListingProxyUnusable(proxy)) {
+        return { models: getStaticProviderModels("muse"), warning: "Muse proxy settings unavailable; using static catalog." };
+      }
       const result = await resolveMuseModels(
         { accessToken: connection.accessToken, apiKey: connection.apiKey },
         { forceRefresh: true, proxyOptions: proxy },
@@ -439,9 +459,10 @@ const PROVIDER_MODELS_CONFIG = {
   nebius: createOpenAIModelsConfig("https://api.studio.nebius.ai/v1/models"),
   siliconflow: createOpenAIModelsConfig("https://api.siliconflow.com/v1/models"),
   hyperbolic: createOpenAIModelsConfig("https://api.hyperbolic.xyz/v1/models"),
-  // Key-listed OpenAI-style providers; the URL map is shared with /v1/models.
+  // Key-listed OpenAI-style providers: the same resolver as /v1/models (connection
+  // proxy, chat ids only, status-only warnings), fresh on every import.
   ...Object.fromEntries(
-    Object.entries(KEYED_OPENAI_MODELS_URL_BY_PROVIDER).map(([providerId, url]) => [providerId, createOpenAIModelsConfig(url)]),
+    Object.keys(KEYED_OPENAI_MODELS_URL_BY_PROVIDER).map((providerId) => [providerId, createKeyedModelsConfig(providerId)]),
   ),
   ollama: { customResolver: async (connection) => {
     const result = await resolveOllamaCloudModels(connection);

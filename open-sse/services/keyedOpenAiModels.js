@@ -5,8 +5,8 @@
 // /v1/models and the dashboard import both read KEYED_OPENAI_MODELS_URL_BY_PROVIDER,
 // so the gateway's list and the dashboard's list come from the same URL.
 //
-// The listing has no type field. Ids that name an image, video, speech, embedding
-// or rerank model are left out of the chat list, because these registry entries
+// The listing has no type field. Ids that name an image, video, audio, speech,
+// embedding, rerank or moderation model are left out of the chat list, because these registry entries
 // only declare a chat transport (Agnes lists agnes-image-* and agnes-video-*).
 //
 // Consumer: LIVE_MODEL_RESOLVERS in src/app/api/v1/models/route.js and
@@ -43,11 +43,25 @@ export const KEYED_OPENAI_MODELS_URL_BY_PROVIDER = Object.freeze({
 // Bounds the request and the body read so a stalled provider cannot hold up /v1/models.
 export const KEYED_MODELS_DISCOVERY_TIMEOUT_MS = 8 * 1000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
+// A failed listing is remembered this long, so a stalled or refusing provider
+// costs one bounded call per minute instead of one per /v1/models request.
+export const FAILURE_COOLDOWN_MS = 60 * 1000;
 // One entry per provider and key; the cap keeps a busy gateway from growing the cache.
 export const MAX_CACHED_CATALOGS = 64;
-const NON_CHAT_MODEL_PATTERN = /(?:^|[-_/.])(?:image|images|video|tts|speech|whisper|embed|embedding|embeddings|rerank|reranker)(?:$|[-_/.\d])/i;
+const NON_CHAT_MODEL_PATTERN = /(?:^|[-_/.])(?:image|images|video|audio|tts|speech|whisper|embed|embedding|embeddings|rerank|reranker|moderation)(?:$|[-_/.\d])/i;
 
 const catalogCache = new Map();
+
+/**
+ * Whether a live listing must be skipped for this resolved proxy configuration:
+ * unreadable proxy settings, or a configured pool that resolves to nothing, would
+ * otherwise send the key directly (#4333). Callers fall back to the static list.
+ * @param {{source?: string, proxyPoolId?: string}|null|undefined} proxyConfig from resolveConnectionProxyConfig
+ * @returns {boolean} true when the listing must not be fetched
+ */
+export function isListingProxyUnusable(proxyConfig) {
+  return proxyConfig?.source === "error" || (proxyConfig?.source === "none" && Boolean(proxyConfig?.proxyPoolId));
+}
 
 // Hashed so the key is not held as a map key.
 const cacheKey = (providerId, token) => createHash("sha256").update(`${providerId}:${token}`).digest("hex");
@@ -62,10 +76,12 @@ function pruneExpiredCatalogs(now = Date.now()) {
   }
 }
 
-function rememberCatalog(key, models) {
+function rememberCatalog(key, entry, ttlMs) {
   const now = Date.now();
   pruneExpiredCatalogs(now);
-  catalogCache.set(key, { expiresAt: now + CACHE_TTL_MS, models });
+  // Delete first so an updated entry moves to the end of the eviction order.
+  catalogCache.delete(key);
+  catalogCache.set(key, { ...entry, expiresAt: now + ttlMs });
   while (catalogCache.size > MAX_CACHED_CATALOGS) {
     catalogCache.delete(catalogCache.keys().next().value);
   }
@@ -119,7 +135,13 @@ export async function resolveKeyedOpenAiModels(providerId, credentials, options 
   pruneExpiredCatalogs();
   const key = cacheKey(providerId, token);
   const cached = forceRefresh ? null : catalogCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return { models: cached.models };
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.warning ? { models: [], warning: cached.warning } : { models: cached.models };
+  }
+  const fail = (warning) => {
+    rememberCatalog(key, { models: [], warning }, FAILURE_COOLDOWN_MS);
+    return { models: [], warning };
+  };
 
   const deadline = AbortSignal.timeout(timeoutMs);
   try {
@@ -133,17 +155,19 @@ export async function resolveKeyedOpenAiModels(providerId, credentials, options 
       proxyOptions,
     );
     // The status only: an upstream error body may name the account.
-    if (!response.ok) return { models: [], warning: `${providerId} model discovery failed (${response.status})` };
+    if (!response.ok) return fail(`${providerId} model discovery failed (${response.status})`);
     const ids = parseKeyedOpenAiModelIds(await response.json());
-    if (!ids.length) return { models: [], warning: `${providerId} returned no chat models.` };
+    if (!ids.length) return fail(`${providerId} returned no chat models.`);
     const models = ids.map((id) => ({
       id,
       name: deriveModelName(id),
       capabilities: { ...getCapabilitiesForModel(providerId, id) },
     }));
-    rememberCatalog(key, models);
+    rememberCatalog(key, { models }, CACHE_TTL_MS);
     return { models };
   } catch (error) {
-    return { models: [], warning: `${providerId} model discovery failed: ${describeFailure(error)}` };
+    // A caller's own abort is not the provider's failure: do not cool down for it.
+    const warning = `${providerId} model discovery failed: ${describeFailure(error)}`;
+    return signal?.aborted ? { models: [], warning } : fail(warning);
   }
 }

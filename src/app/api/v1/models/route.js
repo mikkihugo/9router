@@ -28,7 +28,11 @@ import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMuseModels } from "open-sse/services/museModels.js";
-import { KEYED_OPENAI_MODELS_URL_BY_PROVIDER, resolveKeyedOpenAiModels } from "open-sse/services/keyedOpenAiModels.js";
+import {
+  KEYED_OPENAI_MODELS_URL_BY_PROVIDER,
+  isListingProxyUnusable,
+  resolveKeyedOpenAiModels,
+} from "open-sse/services/keyedOpenAiModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
@@ -98,12 +102,17 @@ function comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByA
   };
 }
 
-// Live listing for a key-listed OpenAI-style provider. Keeps the connection's
-// proxy: unreadable proxy settings or a configured pool that resolves to nothing
-// skip the listing (static fallback) instead of calling the provider directly.
-async function resolveKeyedLiveModels(providerId, conn, options) {
+// The connection's proxy for a live listing, or null when the listing must be
+// skipped (see isListingProxyUnusable); skipping falls back to the static list.
+async function resolveListingProxyOptions(conn, options) {
   const proxyOptions = options?.proxyOptions ?? await resolveConnectionProxyConfig(conn.providerSpecificData || {});
-  if (proxyOptions?.source === "error" || (proxyOptions?.source === "none" && proxyOptions?.proxyPoolId)) return null;
+  return isListingProxyUnusable(proxyOptions) ? null : proxyOptions;
+}
+
+// Live listing for a key-listed OpenAI-style provider, through the connection's proxy.
+async function resolveKeyedLiveModels(providerId, conn, options) {
+  const proxyOptions = await resolveListingProxyOptions(conn, options);
+  if (!proxyOptions) return null;
   const result = await resolveKeyedOpenAiModels(providerId, conn, { signal: options?.signal, proxyOptions });
   return result.models.length ? { models: result.models } : null;
 }
@@ -250,9 +259,11 @@ const LIVE_MODEL_RESOLVERS = {
     return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
   },
   muse: async (conn, options) => {
+    const proxyOptions = await resolveListingProxyOptions(conn, options);
+    if (!proxyOptions) return null;
     const result = await resolveMuseModels(
       { accessToken: conn.accessToken, apiKey: conn.apiKey },
-      { signal: options?.signal, proxyOptions: options?.proxyOptions },
+      { signal: options?.signal, proxyOptions },
     );
     return result.models.length ? { models: result.models } : null;
   },

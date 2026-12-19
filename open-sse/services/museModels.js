@@ -47,6 +47,8 @@ function pruneExpiredCatalogs(now = Date.now()) {
 function rememberCatalog(token, models) {
   const now = Date.now();
   pruneExpiredCatalogs(now);
+  // Delete first so an updated entry moves to the end of the eviction order.
+  catalogCache.delete(cacheKey(token));
   catalogCache.set(cacheKey(token), { expiresAt: now + CACHE_TTL_MS, models });
   while (catalogCache.size > MAX_CACHED_ACCOUNTS) {
     catalogCache.delete(catalogCache.keys().next().value);
