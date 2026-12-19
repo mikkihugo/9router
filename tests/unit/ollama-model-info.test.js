@@ -48,11 +48,15 @@ describe("toOllamaShow", () => {
       template_source: "none",
       license: "",
       licenses: [],
-      modified_at: "",
+      modified_at: "1970-01-01T00:00:00.000Z",
       parameters: "",
       template: "",
       modelfile: "",
     });
+  });
+
+  it("reports only the embedding capability for an embedding model", () => {
+    expect(toOllamaShow({ id: "a/embed", kind: "embedding", capabilities: { tools: true } }).capabilities).toEqual(["embedding"]);
   });
 
   it("reports modified_at as ISO 8601 when the list entry has a created time", () => {

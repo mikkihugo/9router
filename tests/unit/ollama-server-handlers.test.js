@@ -1,10 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ handleChat: vi.fn(), handleEmbeddings: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  handleChat: vi.fn(),
+  handleEmbeddings: vi.fn(),
+  listModelsForOllamaClient: vi.fn(),
+  resolveOllamaModelName: vi.fn(),
+}));
 
 vi.mock("@/sse/handlers/chat.js", () => ({ handleChat: mocks.handleChat }));
 vi.mock("@/sse/handlers/embeddings.js", () => ({ handleEmbeddings: mocks.handleEmbeddings }));
 vi.mock("open-sse/translator/index.js", () => ({ initTranslators: vi.fn(async () => {}) }));
+vi.mock("@/sse/services/ollamaModelCatalog.js", () => ({
+  listModelsForOllamaClient: mocks.listModelsForOllamaClient,
+  resolveOllamaModelName: mocks.resolveOllamaModelName,
+}));
 
 import {
   handleOllamaChat,
@@ -35,6 +44,8 @@ function sse(...chunks) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.handleChat.mockImplementation(async () => COMPLETION.clone());
+  mocks.listModelsForOllamaClient.mockResolvedValue({ models: [{ id: "m" }] });
+  mocks.resolveOllamaModelName.mockImplementation(async (_request, name) => ({ model: name }));
 });
 
 describe("POST /api/chat", () => {
@@ -77,6 +88,37 @@ describe("POST /api/chat", () => {
 
     expect(body.done_reason).toBe("load");
     expect(mocks.handleChat).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 to a load request for a model the key cannot see", async () => {
+    const response = await handleOllamaChat(post({ model: "unknown", messages: [] }));
+
+    expect(response.status).toBe(404);
+  });
+
+  it("returns the key's denial to a load request", async () => {
+    mocks.listModelsForOllamaClient.mockResolvedValue({ denied: new Response("limit", { status: 429 }) });
+
+    expect((await handleOllamaChat(post({ model: "m", messages: [] }))).status).toBe(429);
+  });
+
+  it("forwards the resolved model id for a name:latest", async () => {
+    mocks.resolveOllamaModelName.mockResolvedValue({ model: "team-combo" });
+
+    await handleOllamaChat(post({ model: "team-combo:latest", messages: [{ role: "user", content: "x" }], stream: false }));
+
+    expect(JSON.parse(await mocks.handleChat.mock.calls[0][0].text()).model).toBe("team-combo");
+  });
+
+  it("keeps retry-after on a gateway error", async () => {
+    mocks.handleChat.mockResolvedValue(Response.json(
+      { error: { message: "limit reached" } },
+      { status: 429, headers: { "retry-after": "60", "x-should-retry": "false" } },
+    ));
+
+    const response = await handleOllamaChat(post({ model: "m", messages: [{ role: "user", content: "x" }] }));
+
+    expect([response.headers.get("retry-after"), response.headers.get("x-should-retry")]).toEqual(["60", "false"]);
   });
 
   it("answers 400 in the Ollama error shape when the model is missing", async () => {

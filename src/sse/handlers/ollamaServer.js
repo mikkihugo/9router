@@ -18,6 +18,8 @@
 import { handleChat } from "@/sse/handlers/chat.js";
 import { handleEmbeddings } from "@/sse/handlers/embeddings.js";
 import { initTranslators } from "open-sse/translator/index.js";
+import { findModelEntry } from "open-sse/services/ollamaModelInfo.js";
+import { listModelsForOllamaClient, resolveOllamaModelName } from "@/sse/services/ollamaModelCatalog.js";
 import {
   OLLAMA_CORS_HEADERS,
   ollamaChatToOpenAi,
@@ -32,6 +34,9 @@ import {
 
 const KEEP_ALIVE_UNLOAD = 0;
 const INTERNAL_ERROR_STATUS = 500;
+const NOT_FOUND_STATUS = 404;
+/** Headers that tell a client whether and when to retry (key limits, rate limits). */
+const RETRY_HEADER_NAMES = ["retry-after", "x-should-retry"];
 let translatorsReady = false;
 
 async function ensureTranslators() {
@@ -83,7 +88,49 @@ async function toOllamaErrorResponse(response) {
   } catch {
     // Not JSON: keep the raw text.
   }
-  return ollamaError(message, response.status);
+  const errorResponse = ollamaError(message, response.status);
+  for (const name of RETRY_HEADER_NAMES) {
+    const value = response.headers.get(name);
+    if (value !== null) errorResponse.headers.set(name, value);
+  }
+  return errorResponse;
+}
+
+/**
+ * Ollama's answer to a load or unload request (empty messages or prompt). The
+ * gateway holds no model, but like Ollama it answers 404 for a model the calling
+ * key cannot see, and the key's denial for an expired or over-limit key.
+ * @param {Request} request the client request
+ * @param {object} body Ollama request
+ * @param {object} emptyAnswer the endpoint's empty fields (message or response)
+ * @returns {Promise<Response>} the load/unload answer, the denial or a 404
+ */
+async function answerLoadRequest(request, body, emptyAnswer) {
+  const listed = await listModelsForOllamaClient(request);
+  if (listed.denied) return listed.denied;
+  if (!findModelEntry(listed.models, body.model)) {
+    return ollamaError(`model '${body.model}' not found`, NOT_FOUND_STATUS);
+  }
+  return jsonResponse({
+    model: body.model,
+    created_at: new Date().toISOString(),
+    ...emptyAnswer,
+    done: true,
+    done_reason: loadOrUnloadReason(body),
+  });
+}
+
+/**
+ * The request body with model replaced by the gateway id it resolves to (a
+ * "name:latest" from an Ollama client becomes the listed "name").
+ * @param {Request} request the client request
+ * @param {object} body Ollama request
+ * @returns {Promise<{denied: Response}|{body: object}>} the denial, or the body to convert
+ */
+async function withResolvedModel(request, body) {
+  const resolved = await resolveOllamaModelName(request, body.model);
+  if (resolved.denied) return resolved;
+  return { body: { ...body, model: resolved.model } };
 }
 
 function loadOrUnloadReason(body) {
@@ -120,17 +167,13 @@ async function answerOllamaChat(request) {
   if (!Array.isArray(body.messages)) return ollamaError("messages is required", 400);
   // Ollama loads or unloads a model on an empty messages list; a gateway has nothing to load.
   if (body.messages.length === 0) {
-    return jsonResponse({
-      model: body.model,
-      created_at: new Date().toISOString(),
-      message: { role: "assistant", content: "" },
-      done: true,
-      done_reason: loadOrUnloadReason(body),
-    });
+    return answerLoadRequest(request, body, { message: { role: "assistant", content: "" } });
   }
 
+  const resolved = await withResolvedModel(request, body);
+  if (resolved.denied) return resolved.denied;
   await ensureTranslators();
-  const payload = ollamaChatToOpenAi(body);
+  const payload = ollamaChatToOpenAi(resolved.body);
   const response = await handleChat(forwardAsJson(request, payload));
   if (!response.ok) return toOllamaErrorResponse(response);
   if (payload.stream) return openAiStreamToOllama(response, body.model, "chat");
@@ -145,17 +188,13 @@ async function answerOllamaGenerate(request) {
   const body = await readJsonBody(request);
   if (!body || typeof body.model !== "string" || !body.model) return ollamaError("model is required", 400);
   if (body.prompt === undefined || body.prompt === "") {
-    return jsonResponse({
-      model: body.model,
-      created_at: new Date().toISOString(),
-      response: "",
-      done: true,
-      done_reason: loadOrUnloadReason(body),
-    });
+    return answerLoadRequest(request, body, { response: "" });
   }
 
+  const resolved = await withResolvedModel(request, body);
+  if (resolved.denied) return resolved.denied;
   await ensureTranslators();
-  const payload = ollamaGenerateToOpenAi(body);
+  const payload = ollamaGenerateToOpenAi(resolved.body);
   const response = await handleChat(forwardAsJson(request, payload));
   if (!response.ok) return toOllamaErrorResponse(response);
   if (payload.stream) return openAiStreamToOllama(response, body.model, "generate");
@@ -167,7 +206,9 @@ async function forwardEmbeddings(request, convertResponse) {
   if (!body || typeof body.model !== "string" || !body.model) return ollamaError("model is required", 400);
   if ((body.input ?? body.prompt) === undefined) return ollamaError("input is required", 400);
 
-  const response = await handleEmbeddings(forwardAsJson(request, ollamaEmbedToOpenAi(body)));
+  const resolved = await withResolvedModel(request, body);
+  if (resolved.denied) return resolved.denied;
+  const response = await handleEmbeddings(forwardAsJson(request, ollamaEmbedToOpenAi(resolved.body)));
   if (!response.ok) return toOllamaErrorResponse(response);
   return jsonResponse(convertResponse(await response.json(), body.model));
 }
