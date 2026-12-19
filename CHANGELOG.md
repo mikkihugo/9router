@@ -1,7 +1,7 @@
 # Unreleased (fork)
 
 ## Features
-- **Ollama**: `GET /api/tags` lists every model, combo and custom model the gateway routes (the `/v1/models` list, filtered by the calling key) instead of two placeholder entries, and follows the `/v1` access rule: open on loopback, API key required remotely. Listing only: `/api/chat`, `/api/show` and `/api/generate` are not served. Size, digest and details are omitted.
+- **Ollama**: `GET /api/tags` lists every model, combo and custom model the gateway routes (the `/v1/models` list, filtered by the calling key) instead of two placeholder entries, and follows the `/v1` access rule: open on loopback, API key required remotely. `modified_at` is the epoch until the model list carries creation times. Listing only: `/api/chat`, `/api/show` and `/api/generate` are not served. Size, digest and details are omitted.
 - **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only the multi-agent family on Responses.
 
 ## Fixes
