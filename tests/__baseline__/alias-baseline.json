@@ -143,7 +143,10 @@
     "qwencloud": "qwencloud",
     "qwen-cloud": "qwencloud",
     "gaip": "google-ai-plan",
-    "google-ai-plan": "google-ai-plan"
+    "google-ai-plan": "google-ai-plan",
+    "longcat": "longcat",
+    "lc": "longcat",
+    "meituan-longcat": "longcat"
   },
   "idToAlias": {
     "agnes": "agnes",
@@ -225,6 +228,7 @@
     "linkup": "linkup",
     "llm7": "llm7",
     "local-device": "local-device",
+    "longcat": "longcat",
     "mimo-free": "mmf",
     "minimax": "minimax",
     "minimax-cn": "minimax-cn",
@@ -363,6 +367,7 @@
     "kr",
     "llm7",
     "local-device",
+    "longcat",
     "minimax",
     "minimax-cn",
     "mistral",
