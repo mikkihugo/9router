@@ -438,9 +438,14 @@ function buildOllamaSearchRequest(config, params) {
 // ── MiniMax M Plan web_search ────────────────────────────────────────────
 // POST https://api.minimax.io/v1/coding_plan/search { q }
 // Response: { organic: [{ title, link, snippet, date }], base_resp: { status_code, status_msg } }
+// The request carries the stored key, so the endpoint is fixed: a caller-supplied
+// baseUrl (provider_options) must not redirect it. The endpoint has no paging.
 function buildMinimaxSearchRequest(config, params) {
+  if (Number.isInteger(params.offset) && params.offset > 0) {
+    throw new Error("minimax search does not support offset");
+  }
   return {
-    url: resolveBaseUrl(config, params),
+    url: config.baseUrl,
     init: {
       method: "POST",
       headers: {

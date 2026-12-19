@@ -82,6 +82,8 @@ export default {
   searchConfig: {
     baseUrl: "https://api.minimax.io/v1/coding_plan/search",
     method: "POST",
+    // The request carries the stored key; never follow a redirect to another origin.
+    maxRedirects: 0,
     authType: "apikey",
     authHeader: "bearer",
     costPerQuery: 0,

@@ -353,11 +353,19 @@ const BODY_ERROR_FALLBACK_STATUS = 502;
 export function extractSearchBodyError(providerId, data) {
   if (providerId !== "minimax") return null;
   const code = data?.base_resp?.status_code;
-  if (!Number.isInteger(code) || code === 0) return null;
-  return {
-    status: MINIMAX_BODY_ERROR_STATUS[code] || BODY_ERROR_FALLBACK_STATUS,
-    message: `${data.base_resp.status_msg || "error"} (code ${code})`,
-  };
+  if (Number.isInteger(code) && code !== 0) {
+    return {
+      status: MINIMAX_BODY_ERROR_STATUS[code] || BODY_ERROR_FALLBACK_STATUS,
+      message: `${data.base_resp.status_msg || "error"} (code ${code})`,
+    };
+  }
+  // A 200 body without an organic array is not a search result: fail so the
+  // combo falls back instead of returning an empty success. An empty array is a
+  // genuine empty result.
+  if (!Array.isArray(data?.organic)) {
+    return { status: BODY_ERROR_FALLBACK_STATUS, message: "malformed response (no organic results array)" };
+  }
+  return null;
 }
 
 /**
