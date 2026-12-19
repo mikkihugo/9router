@@ -56,10 +56,10 @@ describe("GET /api/tags", () => {
     expect(buildModelsList).not.toHaveBeenCalled();
   });
 
-  it("emits only name, model and modified_at per entry", async () => {
+  it("emits only name, model, modified_at and digest per entry", async () => {
     const body = await (await GET(tagsRequest())).json();
 
-    expect(Object.keys(body.models[0]).sort()).toEqual(["model", "modified_at", "name"]);
+    expect(Object.keys(body.models[0]).sort()).toEqual(["digest", "model", "modified_at", "name"]);
   });
 
   it("answers 500 with CORS headers when the model list cannot be built", async () => {
