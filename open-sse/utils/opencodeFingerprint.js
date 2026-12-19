@@ -501,6 +501,17 @@ export function restoreToolNames(payload, map) {
         : item));
   }
 
+  // OpenAI Responses response.completed SSE event (passthrough stream).
+  if (Array.isArray(payload.response?.output)) {
+    put("response", {
+      ...payload.response,
+      output: payload.response.output.map((item) =>
+        item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
+          ? { ...item, name: map.get(item.name) }
+          : item)
+    });
+  }
+
   // OpenAI Responses SSE events such as response.output_item.added/done.
   const item = payload.item;
   if (item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)) {
