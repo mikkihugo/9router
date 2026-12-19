@@ -10,7 +10,9 @@ function toModifiedAt(createdSeconds) {
   return new Date(createdSeconds * 1000).toISOString();
 }
 
-// models: entries of the /v1/models list ({ id, created? }). Entries without a
+// models: entries of the /v1/models list ({ id, created? }). created is epoch
+// seconds; buildModelsList emits none today, so modified_at is the epoch for
+// real data until a producer adds it. Entries without a
 // string id are skipped; duplicate ids are listed once.
 export function toOllamaTags(models) {
   const seen = new Set();
