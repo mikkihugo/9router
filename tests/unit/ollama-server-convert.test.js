@@ -222,6 +222,13 @@ describe("openAiStreamToOllama", () => {
     expect(result[0]).not.toHaveProperty("message");
   });
 
+  it("ends with one error line and no done line on an error frame", async () => {
+    const result = await lines(sse([{ choices: [{ delta: { content: "a" } }] }, { error: { message: "upstream timeout" } }]), "chat");
+
+    expect(result.at(-1)).toEqual({ error: "upstream timeout" });
+    expect(result.some((line) => line.done)).toBe(false);
+  });
+
   it("adds created_at to every line", async () => {
     const result = await lines(sse(FINISHED), "generate");
 

@@ -23,8 +23,25 @@ export function loadSpecText() {
   return fs.readFileSync(SPEC_PATH, "utf8");
 }
 
+/**
+ * One inline YAML value. Flow sequences ([a, "b"]) become arrays and flow mappings
+ * are read as JSON; Ollama's spec writes required, enum and type lists this way.
+ * @param {string} raw inline value
+ * @returns {*} parsed value
+ */
 function parseScalar(raw) {
   const value = raw.trim();
+  if (value.startsWith("[") && value.endsWith("]")) {
+    const inner = value.slice(1, -1).trim();
+    return inner ? inner.split(",").map((item) => parseScalar(item)) : [];
+  }
+  if (value.startsWith("{") && value.endsWith("}")) {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value;
+    }
+  }
   if (value === "true") return true;
   if (value === "false") return false;
   if (value === "null") return null;
@@ -33,8 +50,8 @@ function parseScalar(raw) {
 }
 
 /**
- * Parse the YAML subset Ollama's spec uses: mappings, lists and inline scalars.
- * No anchors, aliases, multi-line scalars or flow collections appear in it.
+ * Parse the YAML subset Ollama's spec uses: mappings, lists, inline scalars and
+ * single-line flow collections. No anchors, aliases or multi-line scalars appear in it.
  * @param {string} text YAML text
  * @returns {object} parsed document
  */
@@ -133,6 +150,28 @@ const KNOWN_KEYWORDS = new Set([
 ]);
 
 /**
+ * Keywords whose parsed value has the wrong shape: required and enum must be lists,
+ * type a known type name or a list of them. A mis-parsed spec must fail, not turn
+ * required into a list of characters or enum into a substring test.
+ * @param {object} schema resolved schema
+ * @param {string} at path label for messages
+ * @returns {string[]} problems
+ */
+function malformedKeywordsOf(schema, at) {
+  const problems = [];
+  for (const keyword of ["required", "enum"]) {
+    if (schema[keyword] !== undefined && !Array.isArray(schema[keyword])) {
+      problems.push(`${at}: schema keyword "${keyword}" is not a list`);
+    }
+  }
+  const types = schema.type === undefined ? [] : [schema.type].flat();
+  for (const type of types) {
+    if (!(type in TYPE_CHECKS)) problems.push(`${at}: unknown schema type ${JSON.stringify(type)}`);
+  }
+  return problems;
+}
+
+/**
  * Validate one value against one schema.
  * @param {object} spec parsed OpenAPI document
  * @param {object} schema schema or $ref
@@ -147,6 +186,8 @@ export function validateValue(spec, schema, value, at = "$") {
   for (const key of Object.keys(resolved)) {
     if (!KNOWN_KEYWORDS.has(key)) return [`${at}: unsupported schema keyword "${key}"`];
   }
+  const malformed = malformedKeywordsOf(resolved, at);
+  if (malformed.length > 0) return malformed;
   if (resolved.nullable === true && value === null) return [];
   if (resolved.oneOf || resolved.anyOf) {
     const branches = resolved.oneOf || resolved.anyOf;

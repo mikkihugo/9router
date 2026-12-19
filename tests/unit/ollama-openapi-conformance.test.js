@@ -115,10 +115,36 @@ describe("9router's Ollama responses match Ollama's published OpenAPI schemas", 
   });
 
   it("treats a field as valid when Ollama's schema does not require it", () => {
-    // Ollama's ChatResponse schema lists no required fields, so an object without
-    // message conforms. The conformance value comes from the other checks above.
+    // ChatResponse does not require message, so a closing line without it conforms.
     const body = { model: "team-combo", created_at: new Date().toISOString(), done: true, done_reason: "stop" };
 
     expect(validateAgainstSpec(SPEC, "post", "/api/chat", body)).toEqual([]);
+  });
+
+  it("parses the spec's inline lists as lists", () => {
+    const toolCall = SPEC.components.schemas.ToolCall.properties.function;
+
+    expect(toolCall.required).toEqual(["name"]);
+  });
+
+  it("rejects a role outside the spec's enum, not just a non-substring", () => {
+    const line = { model: "m", created_at: new Date().toISOString(), message: { role: "assist", content: "" }, done: false };
+
+    expect(validateAgainstSpec(SPEC, "post", "/api/chat", line)).not.toEqual([]);
+  });
+
+  it("keeps a streamed tool-call line a valid ChatResponse", async () => {
+    mocks.handleChat.mockImplementation(async () => new Response(
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"f","arguments":"{\\"a\\":1}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',
+      { headers: { "Content-Type": "text/event-stream" } },
+    ));
+
+    const response = await chat(post("/api/chat", { model: "team-combo", messages: [{ role: "user", content: "x" }] }));
+    const lines = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+
+    expect(lines.some((line) => line.message?.tool_calls)).toBe(true);
+    for (const line of lines) {
+      expect(validateAgainstSpec(SPEC, "post", "/api/chat", line)).toEqual([]);
+    }
   });
 });
