@@ -5,21 +5,25 @@
  * (open-sse/config/errorConfig.js). The weekly window can reset, or credits can be
  * added, long before that lock ends. Before reporting every account as limited,
  * ask MiniMax's quota endpoint whether the plan has capacity again and clear the
- * stale lock when it does.
+ * stale account-wide lock when it does.
+ *
+ * Only the account-wide lock written for the plan limit is cleared. Model locks and
+ * the health state of the connection belong to other failures and stay as they are.
  *
  * Consumer: getProviderCredentials in auth.js (RATE_LIMIT_RECOVERY).
- * Falsifier: after a weekly reset the endpoint still reports 100% for the key, or
- * a locked account stays locked although the endpoint reports capacity.
+ * Falsifier: after a weekly reset the endpoint still reports 100% used for the key,
+ * or a locked account stays locked although the endpoint reports capacity.
  */
 
 import { getProviderConnections, updateProviderConnection } from "@/lib/localDb";
-import { isModelLockActive, buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
+import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
+import { isModelLockActive, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
 import * as log from "../utils/logger.js";
 
 const QUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent";
 const QUOTA_POOL_NAME = "general";
 const EXHAUSTED_PERCENT = 100;
-const PLAN_LIMIT_STATUSES = new Set([402, 429]);
 // A genuinely limited account keeps failing requests, so cap the probes at one
 // quota read per connection every 5 min instead of adding one GET per request.
 const PROBE_TTL_MS = 300_000;
@@ -33,9 +37,11 @@ function parsePercent(value) {
 }
 
 /**
- * True only when a live quota payload explicitly shows capacity: the weekly window
- * is below 100% and the 5-hour window is either absent or below 100%. An error
- * payload or missing data returns false so the lock stays.
+ * True only when a live quota payload explicitly shows capacity. MiniMax reports
+ * consumption in `current_weekly_used_percent` and `current_interval_used_percent`
+ * (the `*_total_percent` fields are the size of the quota, not its use). The weekly
+ * value is required; the interval value is optional because a plan can have no
+ * interval window. An error payload or missing data returns false so the lock stays.
  * @param {object|null|undefined} payload
  * @returns {boolean}
  */
@@ -43,26 +49,56 @@ export function isMinimaxQuotaAvailable(payload) {
   const rows = Array.isArray(payload?.model_remains) ? payload.model_remains : [];
   const pool = rows.find((row) => row?.model_name === QUOTA_POOL_NAME);
   if (!pool) return false;
-  const weekly = parsePercent(pool.current_weekly_total_percent);
-  if (weekly === null || weekly >= EXHAUSTED_PERCENT) return false;
-  const fiveHour = parsePercent(pool.current_5h_total_percent);
-  return fiveHour === null || fiveHour < EXHAUSTED_PERCENT;
+  const weeklyUsed = parsePercent(pool.current_weekly_used_percent);
+  if (weeklyUsed === null || weeklyUsed >= EXHAUSTED_PERCENT) return false;
+  const intervalUsed = parsePercent(pool.current_interval_used_percent);
+  return intervalUsed === null || intervalUsed < EXHAUSTED_PERCENT;
+}
+
+function buildProxyOptions(config) {
+  return {
+    connectionProxyEnabled: config.connectionProxyEnabled === true,
+    connectionProxyUrl: config.connectionProxyUrl || "",
+    connectionNoProxy: config.connectionNoProxy || "",
+    vercelRelayUrl: config.vercelRelayUrl || "",
+    strictProxy: config.strictProxy === true,
+  };
+}
+
+function isPlanLimitLock(connection, model) {
+  return Boolean(connection.apiKey)
+    && Boolean(connection[MODEL_LOCK_ALL])
+    && isModelLockActive(connection, model);
+}
+
+/**
+ * Clear the account-wide lock only if it is still the one the probe started from.
+ * A plan-limit error recorded while the probe was in flight changes the lock or the
+ * failure time, and its lock must survive an older, successful probe.
+ */
+async function clearLockIfUnchanged(connection) {
+  const current = (await getProviderConnections({ provider: connection.provider, isActive: true }))
+    .find((candidate) => candidate.id === connection.id);
+  if (!current) return false;
+  if (current[MODEL_LOCK_ALL] !== connection[MODEL_LOCK_ALL] || current.lastErrorAt !== connection.lastErrorAt) {
+    return false;
+  }
+  await updateProviderConnection(connection.id, { [MODEL_LOCK_ALL]: null });
+  return true;
 }
 
 async function probeConnection(connection) {
   try {
-    const response = await fetch(QUOTA_URL, {
+    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+    const response = await proxyAwareFetch(QUOTA_URL, {
       headers: { Authorization: `Bearer ${connection.apiKey}` },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    }, buildProxyOptions(proxyConfig || {}));
     if (!response.ok) return false;
     if (!isMinimaxQuotaAvailable(await response.json())) return false;
+    if (!(await clearLockIfUnchanged(connection))) return false;
 
-    await updateProviderConnection(connection.id, {
-      testStatus: "active",
-      ...buildClearModelLocksUpdate(connection),
-    });
-    log.info("AUTH", `minimax | plan quota is back, cleared locks for ${connection.id?.slice(0, 8)}`);
+    log.info("AUTH", `minimax | plan quota is back, cleared account lock for ${connection.id?.slice(0, 8)}`);
     return true;
   } catch (error) {
     log.debug("AUTH", `minimax | quota recovery probe failed: ${error.message}`);
@@ -71,7 +107,8 @@ async function probeConnection(connection) {
 }
 
 /**
- * Probe locked MiniMax API-key connections and clear locks the plan has released.
+ * Probe MiniMax API-key connections that hold a plan-limit lock and clear the locks
+ * the plan has released.
  * @param {string} providerId - resolved provider id
  * @param {string|null} model - requested model
  * @returns {Promise<boolean>} true when at least one connection was unlocked
@@ -86,12 +123,8 @@ export async function recoverMinimaxRateLimitLocks(providerId, model) {
       if (now - probedAt >= PROBE_TTL_MS) probeTimes.delete(id);
     }
 
-    const locked = connections.filter((conn) =>
-      conn.apiKey && isModelLockActive(conn, model) && PLAN_LIMIT_STATUSES.has(Number(conn.errorCode))
-    );
-
     let recovered = false;
-    for (const conn of locked) {
+    for (const conn of connections.filter((candidate) => isPlanLimitLock(candidate, model))) {
       if (now - (probeTimes.get(conn.id) || 0) < PROBE_TTL_MS) continue;
       // Claim the slot before awaiting so concurrent requests share one probe.
       probeTimes.set(conn.id, now);

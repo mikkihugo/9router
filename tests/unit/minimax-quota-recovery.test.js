@@ -3,23 +3,37 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getProviderConnections: vi.fn(),
   updateProviderConnection: vi.fn(),
+  resolveConnectionProxyConfig: vi.fn(),
+  proxyAwareFetch: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: mocks.getProviderConnections,
   updateProviderConnection: mocks.updateProviderConnection,
 }));
+vi.mock("@/lib/network/connectionProxy", () => ({
+  resolveConnectionProxyConfig: mocks.resolveConnectionProxyConfig,
+}));
+vi.mock("open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: mocks.proxyAwareFetch }));
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
 
 const MODEL = "MiniMax-M3.1-Flash";
 const LOCK_UNTIL = "2099-01-01T00:00:00.000Z";
 const KEY = "mm_test_key";
+const QUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent";
 
-function quotaPayload(weekly, fiveHour = null) {
+// Shape documented by MiniMax: *_total_percent is the size of the quota, *_used_percent is the use.
+function quotaPayload(weeklyUsed, intervalUsed = null) {
   return {
     model_remains: [
-      { model_name: "general", current_weekly_total_percent: weekly, current_5h_total_percent: fiveHour },
-      { model_name: "video", current_weekly_total_percent: "100%", current_5h_total_percent: null },
+      {
+        model_name: "general",
+        current_weekly_total_percent: "100%",
+        current_weekly_used_percent: weeklyUsed,
+        current_interval_total_percent: "100%",
+        current_interval_used_percent: intervalUsed,
+      },
+      { model_name: "video", current_weekly_total_percent: "100%", current_weekly_used_percent: "100%" },
     ],
   };
 }
@@ -33,15 +47,14 @@ function lockedConnection(overrides = {}) {
     isActive: true,
     testStatus: "unavailable",
     errorCode: 429,
+    lastErrorAt: "2026-12-19T10:00:00.000Z",
     modelLock___all: LOCK_UNTIL,
     ...overrides,
   };
 }
 
 function stubQuota(payload, status = 200) {
-  const fetchMock = vi.fn(async () => new Response(JSON.stringify(payload), { status }));
-  vi.stubGlobal("fetch", fetchMock);
-  return fetchMock;
+  mocks.proxyAwareFetch.mockImplementation(async () => new Response(JSON.stringify(payload), { status }));
 }
 
 async function loadModule() {
@@ -51,19 +64,21 @@ async function loadModule() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.unstubAllGlobals();
   mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
+  mocks.resolveConnectionProxyConfig.mockResolvedValue({});
 });
 
 describe("isMinimaxQuotaAvailable", () => {
   it.each([
-    ["weekly window exhausted", quotaPayload("100%"), false],
-    ["weekly window has room, no 5-hour window", quotaPayload("40%"), true],
-    ["weekly has room, 5-hour window exhausted", quotaPayload("40%", "100%"), false],
-    ["both windows have room", quotaPayload("40%", "20%"), true],
+    ["weekly window used up", quotaPayload("100%"), false],
+    ["weekly window has room, no interval window", quotaPayload("19%"), true],
+    ["weekly has room, interval window used up", quotaPayload("19%", "100%"), false],
+    ["both windows have room", quotaPayload("19%", "20%"), true],
+    ["fresh window after a reset", quotaPayload("0%", "0%"), true],
     ["error payload without quota rows", { base_resp: { status_code: 1004 } }, false],
-    ["no general pool", { model_remains: [{ model_name: "video", current_weekly_total_percent: "0%" }] }, false],
+    ["no general pool", { model_remains: [{ model_name: "video", current_weekly_used_percent: "0%" }] }, false],
     ["unparseable weekly value", quotaPayload("n/a"), false],
+    ["only the total field is present", { model_remains: [{ model_name: "general", current_weekly_total_percent: "100%" }] }, false],
   ])("%s", async (_label, payload, expected) => {
     const { isMinimaxQuotaAvailable } = await loadModule();
 
@@ -72,20 +87,70 @@ describe("isMinimaxQuotaAvailable", () => {
 });
 
 describe("recoverMinimaxRateLimitLocks", () => {
-  it("clears the account lock when the quota endpoint shows capacity", async () => {
-    const fetchMock = stubQuota(quotaPayload("0%"));
+  it("clears only the account lock when the quota endpoint shows capacity", async () => {
+    stubQuota(quotaPayload("0%"));
     const { recoverMinimaxRateLimitLocks } = await loadModule();
 
     expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(true);
-    expect(mocks.updateProviderConnection).toHaveBeenCalledWith(
-      "mm-1",
-      expect.objectContaining({ testStatus: "active", modelLock___all: null }),
-    );
-    expect(fetchMock.mock.calls[0][0]).toBe("https://api.minimax.io/backend/account/token_plan/remains_percent");
-    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${KEY}`);
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("mm-1", { modelLock___all: null });
+    expect(mocks.proxyAwareFetch.mock.calls[0][0]).toBe(QUOTA_URL);
+    expect(mocks.proxyAwareFetch.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${KEY}`);
   });
 
-  it("keeps the lock while the quota endpoint still shows an exhausted plan", async () => {
+  it("leaves model locks and health state of unrelated failures alone", async () => {
+    mocks.getProviderConnections.mockResolvedValue([
+      lockedConnection({ "modelLock_MiniMax-M4": LOCK_UNTIL }),
+    ]);
+    stubQuota(quotaPayload("0%"));
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    await recoverMinimaxRateLimitLocks("minimax", MODEL);
+
+    const update = mocks.updateProviderConnection.mock.calls[0][1];
+    expect(update).not.toHaveProperty("modelLock_MiniMax-M4");
+    expect(update).not.toHaveProperty("testStatus");
+  });
+
+  it("does not probe a connection that only has a per-model lock", async () => {
+    mocks.getProviderConnections.mockResolvedValue([
+      lockedConnection({ modelLock___all: undefined, [`modelLock_${MODEL}`]: LOCK_UNTIL }),
+    ]);
+    stubQuota(quotaPayload("0%"));
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
+    expect(mocks.proxyAwareFetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a lock that a newer plan-limit error replaced while the probe was in flight", async () => {
+    const newer = lockedConnection({ modelLock___all: "2099-02-02T00:00:00.000Z", lastErrorAt: "2026-12-19T10:05:00.000Z" });
+    mocks.getProviderConnections.mockResolvedValueOnce([lockedConnection()]).mockResolvedValue([newer]);
+    stubQuota(quotaPayload("0%"));
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("sends the probe through the connection's proxy settings, strict mode included", async () => {
+    mocks.resolveConnectionProxyConfig.mockResolvedValue({
+      connectionProxyEnabled: true,
+      connectionProxyUrl: "http://proxy.internal:3128",
+      strictProxy: true,
+    });
+    stubQuota(quotaPayload("0%"));
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    await recoverMinimaxRateLimitLocks("minimax", MODEL);
+
+    expect(mocks.proxyAwareFetch.mock.calls[0][2]).toMatchObject({
+      connectionProxyEnabled: true,
+      connectionProxyUrl: "http://proxy.internal:3128",
+      strictProxy: true,
+    });
+  });
+
+  it("keeps the lock while the quota endpoint still shows a used-up plan", async () => {
     stubQuota(quotaPayload("100%"));
     const { recoverMinimaxRateLimitLocks } = await loadModule();
 
@@ -94,7 +159,7 @@ describe("recoverMinimaxRateLimitLocks", () => {
   });
 
   it("keeps the lock when the quota endpoint cannot be read", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network down"); }));
+    mocks.proxyAwareFetch.mockRejectedValue(new Error("network down"));
     const { recoverMinimaxRateLimitLocks } = await loadModule();
 
     expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
@@ -102,29 +167,20 @@ describe("recoverMinimaxRateLimitLocks", () => {
   });
 
   it("probes a locked connection at most once per five minutes", async () => {
-    const fetchMock = stubQuota(quotaPayload("100%"));
+    stubQuota(quotaPayload("100%"));
     const { recoverMinimaxRateLimitLocks } = await loadModule();
 
     await recoverMinimaxRateLimitLocks("minimax", MODEL);
     await recoverMinimaxRateLimitLocks("minimax", MODEL);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores locks that did not come from a plan limit", async () => {
-    mocks.getProviderConnections.mockResolvedValue([lockedConnection({ errorCode: 401 })]);
-    const fetchMock = stubQuota(quotaPayload("0%"));
-    const { recoverMinimaxRateLimitLocks } = await loadModule();
-
-    expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.proxyAwareFetch).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing for other providers", async () => {
-    const fetchMock = stubQuota(quotaPayload("0%"));
+    stubQuota(quotaPayload("0%"));
     const { recoverMinimaxRateLimitLocks } = await loadModule();
 
     expect(await recoverMinimaxRateLimitLocks("openai", MODEL)).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.proxyAwareFetch).not.toHaveBeenCalled();
   });
 });

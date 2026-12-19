@@ -27,6 +27,9 @@ vi.mock("@/sse/services/antigravityQuota.js", () => ({
   getAntigravityQuotaCache: () => new Map(),
   getAntigravityModelQuota: () => null,
 }));
+vi.mock("open-sse/utils/proxyFetch.js", () => ({
+  proxyAwareFetch: (url, options) => globalThis.fetch(url, options),
+}));
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
 
 const MODEL = "MiniMax-M3.1-Flash";
@@ -55,7 +58,7 @@ describe("getProviderCredentials with a MiniMax plan-limit lock", () => {
     mocks.getSettings.mockResolvedValue({ providerStrategies: {} });
     mocks.updateProviderConnection.mockImplementation(async () => { cleared = true; });
     mocks.getProviderConnections.mockImplementation(async () => [
-      cleared ? { ...lockedConnection, testStatus: "active", errorCode: null, modelLock___all: null } : lockedConnection,
+      cleared ? { ...lockedConnection, modelLock___all: null } : lockedConnection,
     ]);
     // Importing auth.js replaces globalThis.fetch, so stub fetch only after it.
     ({ getProviderCredentials } = await import("../../src/sse/services/auth.js"));
@@ -63,7 +66,7 @@ describe("getProviderCredentials with a MiniMax plan-limit lock", () => {
 
   it("serves the account again once the quota endpoint shows capacity", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-      model_remains: [{ model_name: "general", current_weekly_total_percent: "0%", current_5h_total_percent: null }],
+      model_remains: [{ model_name: "general", current_weekly_used_percent: "0%", current_interval_used_percent: null }],
     }))));
 
     const credentials = await getProviderCredentials("minimax", null, MODEL);
@@ -74,7 +77,7 @@ describe("getProviderCredentials with a MiniMax plan-limit lock", () => {
 
   it("keeps reporting the account as limited while the plan is exhausted", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-      model_remains: [{ model_name: "general", current_weekly_total_percent: "100%", current_5h_total_percent: null }],
+      model_remains: [{ model_name: "general", current_weekly_used_percent: "100%", current_interval_used_percent: null }],
     }))));
 
     const credentials = await getProviderCredentials("minimax", null, MODEL);

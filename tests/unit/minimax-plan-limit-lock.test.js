@@ -54,6 +54,22 @@ describe("MiniMax plan-limit classification", () => {
   });
 });
 
+describe("Muse subscription key refusal", () => {
+  const ATTESTATION_403 = '[403]: {"error":{"code":"client_attestation_denied","message":"Muse Code subscriptions cover requests from the Muse Code client only."}}';
+
+  it("locks the whole account for the cap", () => {
+    expect(checkFallbackError(403, ATTESTATION_403, 0, "muse")).toMatchObject({
+      shouldFallback: true,
+      accountWide: true,
+      cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS,
+    });
+  });
+
+  it("does not widen the same wording for another provider", () => {
+    expect(checkFallbackError(403, ATTESTATION_403, 0, "openai").accountWide).toBeFalsy();
+  });
+});
+
 describe("MiniMax plan-limit lock", () => {
   it("writes one account-wide lock instead of a lock for the failing model", async () => {
     await markAccountUnavailable("mm-a", 429, PLAN_LIMIT_429, "minimax", "MiniMax-M3.1-Flash");
@@ -61,6 +77,18 @@ describe("MiniMax plan-limit lock", () => {
     const update = dbMocks.updateProviderConnection.mock.calls[0][1];
     expect(update).toHaveProperty("modelLock___all");
     expect(update).not.toHaveProperty("modelLock_MiniMax-M3.1-Flash");
+  });
+
+  it("locks only the failing account and leaves the other account usable", async () => {
+    dbMocks.getProviderConnections.mockResolvedValue([
+      { id: "mm-a", provider: "minimax", name: "mm-a", backoffLevel: 0 },
+      { id: "mm-b", provider: "minimax", name: "mm-b", backoffLevel: 0 },
+    ]);
+
+    await markAccountUnavailable("mm-a", 402, PLAN_LIMIT_402, "minimax", "MiniMax-M3.1-Flash");
+
+    expect(dbMocks.updateProviderConnection).toHaveBeenCalledTimes(1);
+    expect(dbMocks.updateProviderConnection.mock.calls[0][0]).toBe("mm-a");
   });
 
   it("keeps an ordinary MiniMax rate limit locked per model", async () => {
