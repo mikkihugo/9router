@@ -121,6 +121,12 @@ describe("9router's Ollama responses match Ollama's published OpenAPI schemas", 
     expect(validateAgainstSpec(SPEC, "post", "/api/chat", body)).toEqual([]);
   });
 
+  it("rejects a created_at that is not a date-time, which Ollama's Go client cannot decode", () => {
+    const line = { model: "m", created_at: "", message: { role: "assistant", content: "" }, done: true };
+
+    expect(validateAgainstSpec(SPEC, "post", "/api/chat", line)).toEqual(['$.created_at: "" is not a date-time']);
+  });
+
   it("parses the spec's inline lists as lists", () => {
     const toolCall = SPEC.components.schemas.ToolCall.properties.function;
 

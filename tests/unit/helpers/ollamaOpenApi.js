@@ -6,7 +6,8 @@
 // that relies on the published contract sees the break in CI, not in production.
 //
 // This is a validator for the subset of JSON Schema that Ollama's spec uses: $ref,
-// type, properties, required, items, enum, oneOf/anyOf, nullable, additionalProperties.
+// type, properties, required, items, enum, oneOf/anyOf, nullable, additionalProperties,
+// and format date-time (the only format an Ollama client parses strictly).
 // A keyword it does not know is reported as an error, so a spec change cannot pass
 // silently as "nothing to check".
 //
@@ -199,6 +200,10 @@ export function validateValue(spec, schema, value, at = "$") {
   }
   if (resolved.enum && !resolved.enum.includes(value)) return [`${at}: ${JSON.stringify(value)} not in enum`];
 
+  if (resolved.format === "date-time" && typeof value === "string" && Number.isNaN(Date.parse(value))) {
+    // Ollama's Go client decodes these as time.Time and rejects anything else, "" included.
+    return [`${at}: ${JSON.stringify(value)} is not a date-time`];
+  }
   const expected = Array.isArray(resolved.type) ? resolved.type : resolved.type ? [resolved.type] : null;
   if (expected && !expected.some((type) => TYPE_CHECKS[type]?.(value))) {
     return [`${at}: expected ${expected.join("|")}, got ${Array.isArray(value) ? "array" : typeof value}`];

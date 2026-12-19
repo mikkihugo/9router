@@ -27,10 +27,14 @@ export function toOllamaDetails(entry) {
   };
 }
 
-function toIsoOrEmpty(createdSeconds) {
-  if (!Number.isFinite(createdSeconds)) return "";
+/** Ollama's Go client decodes modified_at as a time: an empty string fails, so an unknown time is the epoch (as in /api/tags). */
+const UNKNOWN_MODIFIED_AT = new Date(0).toISOString();
+const EMBEDDING_KIND = "embedding";
+
+function toIsoOrEpoch(createdSeconds) {
+  if (!Number.isFinite(createdSeconds)) return UNKNOWN_MODIFIED_AT;
   const date = new Date(createdSeconds * 1000);
-  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+  return Number.isNaN(date.getTime()) ? UNKNOWN_MODIFIED_AT : date.toISOString();
 }
 
 function contextLengthOf(entry) {
@@ -38,8 +42,10 @@ function contextLengthOf(entry) {
   return candidates.find((value) => Number.isFinite(value) && value > 0);
 }
 
-// Ollama capability names: completion, tools, vision, thinking.
+// Ollama capability names: completion, tools, vision, thinking; an embedding model
+// has only "embedding" (Open WebUI picks embedding models by it).
 function capabilityNamesOf(entry) {
+  if (entry.kind === EMBEDDING_KIND) return [EMBEDDING_KIND];
   const capabilities = entry.capabilities || {};
   const names = ["completion"];
   if (capabilities.tools === true) names.push("tools");
@@ -78,7 +84,7 @@ export function toOllamaShow(entry) {
     template_source: "none",
     license: "",
     licenses: [],
-    modified_at: toIsoOrEmpty(entry.created),
+    modified_at: toIsoOrEpoch(entry.created),
     details,
     model_info: modelInfo,
     capabilities: capabilityNamesOf(entry),

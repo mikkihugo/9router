@@ -396,7 +396,10 @@ function toStreamLine(model, kind, fields) {
  */
 function collectToolCallDeltas(pending, deltas) {
   for (const delta of deltas) {
-    const index = delta.index ?? pending.size;
+    // Without an index, a delta that names a function starts a call; one that only
+    // carries argument text continues the last call.
+    const startsCall = Boolean(delta.function?.name || delta.id) || pending.size === 0;
+    const index = delta.index ?? (startsCall ? pending.size : pending.size - 1);
     const call = pending.get(index) ?? { name: "", arguments: "" };
     if (delta.function?.name) call.name += delta.function.name;
     if (delta.function?.arguments) call.arguments += delta.function.arguments;

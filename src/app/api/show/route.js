@@ -1,7 +1,6 @@
 // OLLAMA SERVER (role 2 of the map at the top of open-sse/services/ollamaServer.js): POST /api/show, model details.
 import { findModelEntry, toOllamaShow } from "open-sse/services/ollamaModelInfo.js";
-import { buildModelsList } from "@/app/api/v1/models/route.js";
-import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
+import { listModelsForOllamaClient } from "@/sse/services/ollamaModelCatalog.js";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -32,11 +31,10 @@ export async function POST(request) {
   }
 
   try {
-    const accessContext = await getKeyAccessContext(request);
     // An expired or over-limit key gets the denial, not the catalog.
-    if (accessContext?.denied) return accessContext.denied;
-    const models = await filterModelsListForKey(accessContext, await buildModelsList(["llm"]));
-    const entry = findModelEntry(models, requestedName);
+    const listed = await listModelsForOllamaClient(request);
+    if (listed.denied) return listed.denied;
+    const entry = findModelEntry(listed.models, requestedName);
     if (!entry) return errorResponse(`model '${requestedName}' not found`, 404);
     return Response.json(toOllamaShow(entry), { headers: CORS_HEADERS });
   } catch (error) {
