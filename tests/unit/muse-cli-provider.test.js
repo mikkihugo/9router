@@ -367,6 +367,41 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(fs.readdirSync(spawnOpts.cwd)).toEqual([]);
   });
 
+  it("bounds a wedged model/list call by catalogTimeoutMs, closes the host, and falls back to static models", async () => {
+    const previousTimeout = MUSE_CLI_CONFIG.catalogTimeoutMs;
+    MUSE_CLI_CONFIG.catalogTimeoutMs = 25;
+    try {
+      const closeWedged = vi.fn(async () => {});
+      spawnMock.mockResolvedValueOnce({
+        startSession: vi.fn(),
+        listModels: vi.fn(() => new Promise(() => {})),
+        close: closeWedged,
+      });
+
+      const startedAt = Date.now();
+      const models = await resolveMuseCliModels();
+
+      expect(Date.now() - startedAt).toBeLessThan(1000);
+      expect(models.some((m) => m.id === "muse-spark-1.3")).toBe(true);
+      expect(closeWedged).toHaveBeenCalledTimes(1);
+
+      // The wedged host was invalidated, so the next turn spawns a fresh host.
+      mockSdkSession({ turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }) });
+      const result = await handleChatCore({
+        body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] },
+        modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+        credentials: CLI_CREDENTIALS(),
+        connectionId: "conn-muse-cli",
+        sourceFormatOverride: "openai",
+        log: silentLog,
+      });
+      await result.response.text();
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+    } finally {
+      MUSE_CLI_CONFIG.catalogTimeoutMs = previousTimeout;
+    }
+  }, 1000);
+
   it("closes the evicted session when the session cache exceeds maxSessions", async () => {
     const previousMax = MUSE_CLI_CONFIG.maxSessions;
     MUSE_CLI_CONFIG.maxSessions = 1;

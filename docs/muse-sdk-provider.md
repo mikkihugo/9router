@@ -90,8 +90,10 @@ No impersonation, captured client payloads, or tool renaming is used.
 - **Crash / restart:** `client.closed` or `MuseHostDiedError` invalidates the host and session
   cache; the next request spawns a fresh host.
 - **Timeouts & abort:** `MUSE_CLI_STARTUP_TIMEOUT_MS` (default 60s), `MUSE_CLI_CATALOG_TIMEOUT_MS`
-  (15s), `MUSE_CLI_SHUTDOWN_TIMEOUT_MS` (5s; SDK escalates stdin EOF → SIGTERM → SIGKILL), stream
-  stall bound `STREAM_STALL_TIMEOUT_MS` (360s). Client disconnect/abort calls `turn.interrupt()`.
+  (15s, bounds `model/list` on the shared host — on timeout the wedged host is closed and callers
+  fall back to the static catalog or a failed probe), `MUSE_CLI_SHUTDOWN_TIMEOUT_MS` (5s; SDK
+  escalates stdin EOF → SIGTERM → SIGKILL), stream stall bound `STREAM_STALL_TIMEOUT_MS` (360s).
+  Client disconnect/abort calls `turn.interrupt()`.
 - **Security flags (most restrictive posture that serves text):**
   - `--trust-workspace`: prevents an interactive trust prompt; grants no repo rules because the
     workspace is an empty dedicated directory.
