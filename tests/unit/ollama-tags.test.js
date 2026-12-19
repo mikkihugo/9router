@@ -30,10 +30,11 @@ describe("toOllamaTags", () => {
     expect(models[0].modified_at).toBe("1970-01-01T00:00:00.000Z");
   });
 
-  it("does not invent size, digest or details", () => {
+  it("does not invent size or digest, and leaves the unknown detail fields empty", () => {
     const { models } = toOllamaTags([{ id: "a", created: 1 }]);
 
-    expect(Object.keys(models[0]).sort()).toEqual(["model", "modified_at", "name"]);
+    expect(Object.keys(models[0]).sort()).toEqual(["details", "model", "modified_at", "name"]);
+    expect(models[0].details).toMatchObject({ parameter_size: "", quantization_level: "" });
   });
 
   it("skips entries without a string id and lists duplicates once", () => {

@@ -1,6 +1,11 @@
 import ollama from '../providers/registry/ollama.js';
 import { parseSuffix, stripThinkingSuffix } from '../translator/concerns/thinkingUnified.js';
 
+// OLLAMA CLOUD side (upstream provider): the gateway is the CLIENT here. It reads
+// ollama.com /api/tags and /api/show to learn each Cloud model and its context length
+// (model_info["<architecture>.context_length"]). The opposite direction, the gateway
+// answering Ollama clients as a server, lives in ollamaServer.js / ollamaModelInfo.js.
+// See docs/OLLAMA.md.
 // The public Cloud catalog is shared across connections; do not cache credentials.
 const BASE = 'https://ollama.com';
 const TTL_MS = 5 * 60 * 1000;

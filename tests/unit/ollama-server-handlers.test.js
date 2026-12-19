@@ -1,0 +1,131 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({ handleChat: vi.fn(), handleEmbeddings: vi.fn() }));
+
+vi.mock("@/sse/handlers/chat.js", () => ({ handleChat: mocks.handleChat }));
+vi.mock("@/sse/handlers/embeddings.js", () => ({ handleEmbeddings: mocks.handleEmbeddings }));
+vi.mock("open-sse/translator/index.js", () => ({ initTranslators: vi.fn(async () => {}) }));
+
+import {
+  handleOllamaChat,
+  handleOllamaEmbed,
+  handleOllamaEmbedding,
+  handleOllamaGenerate,
+  ollamaUnsupported,
+} from "@/sse/handlers/ollamaServer.js";
+
+function post(body) {
+  return new Request("http://localhost:20128/api/chat", {
+    method: "POST",
+    headers: { Authorization: "Bearer k" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+const COMPLETION = Response.json({
+  choices: [{ message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+  usage: { prompt_tokens: 2, completion_tokens: 1 },
+});
+
+function sse(...chunks) {
+  const lines = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n";
+  return new Response(lines, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.handleChat.mockImplementation(async () => COMPLETION.clone());
+});
+
+describe("POST /api/chat", () => {
+  it("answers one Ollama object when stream is false", async () => {
+    const body = await (await handleOllamaChat(post({ model: "m", messages: [{ role: "user", content: "x" }], stream: false }))).json();
+
+    expect(body).toMatchObject({ model: "m", done: true, message: { content: "hi" } });
+  });
+
+  it("sends the gateway a streaming request by default and returns NDJSON lines", async () => {
+    mocks.handleChat.mockResolvedValue(sse({ choices: [{ delta: { content: "he" } }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }));
+
+    const response = await handleOllamaChat(post({ model: "m", messages: [{ role: "user", content: "x" }] }));
+    const lines = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+
+    expect(JSON.parse(await mocks.handleChat.mock.calls[0][0].text()).stream).toBe(true);
+    expect(lines[0].message.content).toBe("he");
+    expect(lines.at(-1).done).toBe(true);
+  });
+
+  it("keeps the caller's credentials on the forwarded request", async () => {
+    await handleOllamaChat(post({ model: "m", messages: [{ role: "user", content: "x" }], stream: false }));
+
+    expect(mocks.handleChat.mock.calls[0][0].headers.get("authorization")).toBe("Bearer k");
+  });
+
+  it("answers an empty messages list with a load result and no upstream call", async () => {
+    const body = await (await handleOllamaChat(post({ model: "m", messages: [] }))).json();
+
+    expect(body.done_reason).toBe("load");
+    expect(mocks.handleChat).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 in the Ollama error shape when the model is missing", async () => {
+    const response = await handleOllamaChat(post({ messages: [] }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "model is required" });
+  });
+
+  it("converts a gateway error into the Ollama error shape and keeps the status", async () => {
+    mocks.handleChat.mockResolvedValue(Response.json({ error: { message: "no credentials" } }, { status: 401 }));
+
+    const response = await handleOllamaChat(post({ model: "m", messages: [{ role: "user", content: "x" }] }));
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "no credentials" });
+  });
+});
+
+describe("POST /api/generate", () => {
+  it("answers the text in response", async () => {
+    const body = await (await handleOllamaGenerate(post({ model: "m", prompt: "x", stream: false }))).json();
+
+    expect(body).toMatchObject({ response: "hi", done: true });
+  });
+
+  it("unloads on an empty prompt with keep_alive 0", async () => {
+    const body = await (await handleOllamaGenerate(post({ model: "m", keep_alive: 0 }))).json();
+
+    expect(body.done_reason).toBe("unload");
+  });
+});
+
+describe("embeddings", () => {
+  beforeEach(() => {
+    mocks.handleEmbeddings.mockImplementation(async () => Response.json({ data: [{ index: 0, embedding: [0.1] }] }));
+  });
+
+  it("answers the embeddings list for /api/embed", async () => {
+    const body = await (await handleOllamaEmbed(post({ model: "m", input: "a" }))).json();
+
+    expect(body.embeddings).toEqual([[0.1]]);
+  });
+
+  it("answers one vector for the legacy /api/embeddings", async () => {
+    const body = await (await handleOllamaEmbedding(post({ model: "m", prompt: "a" }))).json();
+
+    expect(body).toEqual({ embedding: [0.1] });
+  });
+
+  it("answers 400 when there is no input", async () => {
+    expect((await handleOllamaEmbed(post({ model: "m" }))).status).toBe(400);
+  });
+});
+
+describe("management routes", () => {
+  it("answer 501 with an Ollama error", async () => {
+    const response = ollamaUnsupported("POST /api/pull");
+
+    expect(response.status).toBe(501);
+    expect((await response.json()).error).toContain("does not store models");
+  });
+});

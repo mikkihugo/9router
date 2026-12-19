@@ -1,3 +1,5 @@
+// OLLAMA SERVER side: transform an OpenAI SSE stream into Ollama JSON lines for an
+// Ollama client. Not used for the Ollama Cloud provider. See docs/OLLAMA.md.
 // Transform OpenAI SSE stream to Ollama JSON lines format
 export function transformToOllama(response, model) {
   let buffer = "";
