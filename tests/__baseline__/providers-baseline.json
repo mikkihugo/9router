@@ -748,27 +748,7 @@
   "ollama": {
     "baseUrl": "https://ollama.com/api/chat",
     "validateUrl": "https://ollama.com/api/tags",
-    "format": "ollama",
-    "transports": [
-      {
-        "format": "openai",
-        "baseUrl": "https://ollama.com/v1/chat/completions",
-        "auth": {
-          "combined": true,
-          "header": "Authorization",
-          "scheme": "bearer"
-        }
-      },
-      {
-        "format": "openai-responses",
-        "baseUrl": "https://ollama.com/v1/responses",
-        "auth": {
-          "combined": true,
-          "header": "Authorization",
-          "scheme": "bearer"
-        }
-      }
-    ]
+    "format": "ollama"
   },
   "qoder-cn": {
     "baseUrl": "https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation",

@@ -7,7 +7,8 @@ const TTL_MS = 5 * 60 * 1000;
 const TIMEOUT_MS = 10_000;
 const RETRY_DELAY_MS = 5_000;
 const CONCURRENCY = 4;
-const STATIC_MODELS = new Map(ollama.models.map(model => [model.id, model]));
+// Keyed by canonical id: upstream's static list carries `:cloud` tags that live ids never have.
+const STATIC_MODELS = new Map(ollama.models.map(model => [normalizeOllamaCloudModelId(model.id), model]));
 let cached = null;
 let pending = null;
 

@@ -43,6 +43,35 @@ const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 
 
 
+describe("Ollama Cloud request routing", () => {
+  it("declares no extra transports, so every client format reaches the native endpoint", () => {
+    expect(PROVIDERS.ollama.transports).toBeUndefined();
+  });
+
+  it.each([
+    ["generic OpenAI", undefined, "openai"],
+    ["explicit chat", "/v1/chat/completions", "openai"],
+    ["explicit responses", "/v1/responses", "openai-responses"],
+    ["generic Claude", undefined, "claude"],
+    ["explicit Claude", "/v1/messages", "claude"],
+  ])("routes %s to the native endpoint while streaming", async (_label, endpoint, sourceFormat) => {
+    const expectedUrl = "https://ollama.com/api/chat";
+    executeMock.mockReset();
+    executeMock.mockResolvedValueOnce({ response: new Response('data: [DONE]\n\n', { status: 200, headers: { "content-type": "text/event-stream" } }), url: expectedUrl, headers: {}, transformedBody: null });
+    const credentials = { apiKey: "ollama-test-key", providerSpecificData: {} };
+    const body = sourceFormat === "openai-responses"
+      ? { model: `ollama/${MODEL}`, input: "hi", stream: true }
+      : { model: `ollama/${MODEL}`, messages: [{ role: "user", content: "hi" }], stream: true };
+    await handleChatCore({ body, modelInfo: { provider: "ollama", model: MODEL }, credentials, clientRawRequest: endpoint ? { endpoint } : null, sourceFormatOverride: sourceFormat, connectionId: "ollama-test", log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const call = executeMock.mock.calls[0][0];
+    const executor = new DefaultExecutor("ollama");
+    expect(executor.buildUrl(MODEL, true, 0, call.credentials)).toBe(expectedUrl);
+    expect(call.stream).toBe(true);
+    const headers = executor.buildHeaders(call.credentials, true, expectedUrl, MODEL);
+    expect(headers.Authorization).toBe("Bearer ollama-test-key");
+  });
+});
+
 describe("Ollama Cloud model identifiers", () => {
   it.each([
     ["explicit cloud", "ollama/foo:cloud", {}, "ollama", "foo"],
