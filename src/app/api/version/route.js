@@ -57,5 +57,6 @@ export async function GET() {
   const currentVersion = pkg.version;
   const hasUpdate = latestVersion ? compareVersions(latestVersion, currentVersion) > 0 : false;
 
-  return Response.json({ currentVersion, latestVersion, hasUpdate });
+  // "version" is the field an Ollama client reads from GET /api/version.
+  return Response.json({ currentVersion, latestVersion, hasUpdate, version: currentVersion });
 }

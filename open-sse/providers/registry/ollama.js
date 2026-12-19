@@ -1,3 +1,5 @@
+// OLLAMA CLOUD side (upstream provider): requests the gateway SENDS to ollama.com.
+// Not the Ollama server API the gateway exposes to Ollama clients. See docs/OLLAMA.md.
 export default {
   id: "ollama",
   priority: 30,
