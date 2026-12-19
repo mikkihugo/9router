@@ -24,6 +24,10 @@ export const MUSE_API_VERSION = "1.0.0";
 // delay the listings.
 export const MUSE_DISCOVERY_TIMEOUT_MS = 8 * 1000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
+// A failed listing is remembered this long, so a refused or stalled Muse login
+// costs one bounded call per minute instead of one per /v1/models request
+// (the same rule as keyedOpenAiModels.js).
+export const FAILURE_COOLDOWN_MS = 60 * 1000;
 // One entry per credential; the cap keeps a busy gateway from growing the cache.
 export const MAX_CACHED_ACCOUNTS = 32;
 
@@ -44,12 +48,12 @@ function pruneExpiredCatalogs(now = Date.now()) {
   }
 }
 
-function rememberCatalog(token, models) {
+function rememberCatalog(token, entry, ttlMs) {
   const now = Date.now();
   pruneExpiredCatalogs(now);
   // Delete first so an updated entry moves to the end of the eviction order.
   catalogCache.delete(cacheKey(token));
-  catalogCache.set(cacheKey(token), { expiresAt: now + CACHE_TTL_MS, models });
+  catalogCache.set(cacheKey(token), { ...entry, expiresAt: now + ttlMs });
   while (catalogCache.size > MAX_CACHED_ACCOUNTS) {
     catalogCache.delete(catalogCache.keys().next().value);
   }
@@ -96,7 +100,13 @@ export async function resolveMuseModels(credentials, options = {}) {
   if (!token) return { models: [], warning: "Muse access token or API key is missing." };
 
   const cached = forceRefresh ? null : catalogCache.get(cacheKey(token));
-  if (cached && cached.expiresAt > Date.now()) return { models: cached.models };
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.warning ? { models: [], warning: cached.warning } : { models: cached.models };
+  }
+  const fail = (warning) => {
+    rememberCatalog(token, { models: [], warning }, FAILURE_COOLDOWN_MS);
+    return { models: [], warning };
+  };
 
   // Same rule as the museHeaders hook of the chat executor: the version header
   // goes with OAuth tokens only.
@@ -111,13 +121,15 @@ export async function resolveMuseModels(credentials, options = {}) {
       proxyOptions,
     );
     // The status only: an upstream error body may name the account.
-    if (!response.ok) return { models: [], warning: `Muse model discovery failed (${response.status})` };
+    if (!response.ok) return fail(`Muse model discovery failed (${response.status})`);
     const parsed = parseMuseModels(await response.json());
-    if (!parsed.length) return { models: [], warning: "Muse returned no chat models." };
+    if (!parsed.length) return fail("Muse returned no chat models.");
     const models = parsed.map((model) => ({ ...model, capabilities: { ...getCapabilitiesForModel("muse", model.id) } }));
-    rememberCatalog(token, models);
+    rememberCatalog(token, { models }, CACHE_TTL_MS);
     return { models };
   } catch (error) {
-    return { models: [], warning: `Muse model discovery failed: ${describeFailure(error)}` };
+    // A caller's own abort is not Muse's failure: do not cool down for it.
+    const warning = `Muse model discovery failed: ${describeFailure(error)}`;
+    return signal?.aborted ? { models: [], warning } : fail(warning);
   }
 }
