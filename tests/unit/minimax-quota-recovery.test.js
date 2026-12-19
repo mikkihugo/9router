@@ -163,6 +163,25 @@ describe("recoverMinimaxRateLimitLocks", () => {
     });
   });
 
+  it("passes the proxy pool id so a strict pool that resolves to nothing refuses to go direct", async () => {
+    mocks.resolveConnectionProxyConfig.mockResolvedValue({ source: "none", strictProxy: true, proxyPoolId: "pool-1" });
+    stubQuota(quotaPayload("0%"));
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    await recoverMinimaxRateLimitLocks("minimax", MODEL);
+
+    expect(mocks.proxyAwareFetch.mock.calls[0][2]).toMatchObject({ proxyPoolId: "pool-1", strictProxy: true });
+  });
+
+  it("skips the probe and keeps the lock when the proxy settings cannot be read", async () => {
+    mocks.resolveConnectionProxyConfig.mockResolvedValue({ source: "error", strictProxy: true });
+    stubQuota(quotaPayload("0%"));
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
+    expect(mocks.proxyAwareFetch).not.toHaveBeenCalled();
+  });
+
   it("keeps the lock while the quota endpoint still shows a used-up plan", async () => {
     stubQuota(quotaPayload("100%"));
     const { recoverMinimaxRateLimitLocks } = await loadModule();

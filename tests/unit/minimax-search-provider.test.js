@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkFallbackError } from "../../open-sse/services/accountFallback.js";
 
 import REGISTRY from "../../open-sse/providers/registry/index.js";
 import { buildSearchRequest } from "../../open-sse/handlers/search/callers.js";
@@ -127,5 +128,13 @@ describe("MiniMax web search", () => {
     expect(result.success).toBe(false);
     expect(result.status).toBe(status);
     expect(result.error).toContain(message);
+  });
+
+  it("words a 2067 plan limit so the account-wide plan-limit lock applies", async () => {
+    const result = await searchWith({
+      base_resp: { status_code: 2067, status_msg: "usage limit reached and credit auto consumption is off" },
+    });
+
+    expect(checkFallbackError(result.status, result.error, 0, "minimax").accountWide).toBe(true);
   });
 });
