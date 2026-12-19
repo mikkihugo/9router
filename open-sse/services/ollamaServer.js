@@ -28,7 +28,11 @@
  * mapping is unit-testable. Consumer: src/sse/handlers/ollamaServer.js.
  */
 
-/** Ollama options that have an OpenAI equivalent; a num_predict of -1 or 0 means "no limit". */
+/**
+ * Ollama options that have an OpenAI equivalent; a num_predict of -1 or 0 means "no
+ * limit". The rest (num_ctx, top_k, repeat_penalty, min_p, num_gpu, ...) has no OpenAI
+ * field and is dropped by design: hosted models use their own context and sampling.
+ */
 const OLLAMA_OPTION_TO_OPENAI = {
   temperature: "temperature",
   top_p: "top_p",
@@ -406,6 +410,7 @@ function collectToolCallDeltas(pending, deltas) {
  * done:false line when the model has finished; exactly one done:true line closes the
  * stream, with done_reason and the token counts (the usage chunk arrives after the
  * finish_reason chunk, so the closing line waits for [DONE] or the end of the body).
+ * An error frame ends the stream with one {"error": "..."} line and no done line.
  * An SSE line that is not JSON is skipped.
  * @param {Response} response OpenAI-compatible SSE response from the gateway
  * @param {string} model the Ollama model name to echo
@@ -437,6 +442,14 @@ export function openAiStreamToOllama(response, model, kind) {
     send(controller, { done: true, doneReason: doneReasonOf(finishReason), usage });
   };
 
+  // An error frame after the 200 (upstream timeout, abort): Ollama streams
+  // {"error": "..."} and stops, so the client must not see a clean done:true.
+  const failStream = (controller, error) => {
+    finished = true;
+    const message = typeof error === "string" ? error : error?.message || "upstream stream failed";
+    controller.enqueue(encoder.encode(JSON.stringify({ error: message }) + "\n"));
+  };
+
   const handleLine = (controller, line) => {
     if (finished || !line.startsWith("data:")) return;
     const data = line.slice("data:".length).trim();
@@ -447,6 +460,7 @@ export function openAiStreamToOllama(response, model, kind) {
     } catch {
       return;
     }
+    if (chunk?.error) return failStream(controller, chunk.error);
     if (chunk?.usage) usage = chunk.usage;
     const choice = chunk?.choices?.[0];
     if (!choice) return;
