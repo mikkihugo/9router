@@ -96,6 +96,22 @@ describe("xai public model listing", () => {
     const ids = (await buildModelsList(["llm"])).map((model) => model.id);
     expect(ids).toContain("xai/grok-3");
   });
+
+  it("test_listing_when_provider_uses_chat_search_exposes_web_search_but_not_fetch", async () => {
+    const models = await buildModelsList(["webSearch", "webFetch"]);
+    expect(models).toContainEqual(expect.objectContaining({
+      id: "xai/search",
+      kind: "webSearch",
+      owned_by: "xai",
+    }));
+    expect(models.some((model) => model.id === "xai/fetch")).toBe(false);
+  });
+
+
+  it("test_listing_when_xai_live_models_are_listed_keeps_native_search_capability", async () => {
+    expect((await findModel("xai/grok-4.7")).capabilities.search).toBe(true);
+  });
+
 });
 
   it("test_model_info_when_provider_uses_chat_search_describes_the_search_model", async () => {
