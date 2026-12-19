@@ -1,8 +1,57 @@
 # Unreleased (fork)
 
+## Features
+- **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only the multi-agent family on Responses.
+
 ## Fixes
 - **MiniMax**: route a live-discovered model that has no registry entry to an endpoint whose catalog advertises it (Messages preferred), let an empty catalog answer replace a stale list, and show live MiniMax models in the dashboard picker.
 - **Nix**: keep the Bun dependency tree in a directory named `node_modules` so `wreq-js` finds `@wreq-js/binding-linux-x64-gnu`; the build now fails if `wreq-js` cannot load.
+- **xAI routing**: every multi-agent spelling xAI advertises (`grok-4.20-multi-agent-0309`, `grok-4.20-multi-agent`, `grok-4.20-multi-agent-latest`) now reaches `POST https://api.x.ai/v1/responses`. The curated registry pinned one id only, so the advertised aliases fell through to the Chat Completions lane, where the upstream answers 400 "Multi Agent requests are not allowed on chat completions". A static family rule (the pattern the OpenCode endpoint families already use) keeps the registry the routing authority — the live catalog supplies ids and metadata, never the lane. Every other Grok model stays on Chat Completions.
+- **xAI dashboard**: the provider page consumes the live catalog for xAI, so it no longer lists retired entries such as `grok-3`; a failed fetch falls back to the curated rows and the reason is shown. The page decision moved next to the page (`liveModelCatalog.js`) and is shared with the other live-catalog providers.
+- **xAI OAuth**: a refused token refresh no longer writes the upstream error body into a log or into an error message. The body can carry an account, a team, an email or a request id; only the HTTP status and the OAuth error code (`invalid_grant`, `invalid_request`) survive, and the sign-in-gone classification is unchanged.
+- **xAI discovery**: the live catalog request is bounded by an 8 s timeout that covers the request, the body read and the parse, so a stalled xAI or proxy answer falls back to the curated catalog instead of delaying the listings.
+- **xAI metadata**: a malformed live row no longer publishes authoritative false metadata — a missing or empty price yields no pricing instead of `0`, a fractional context length is rejected, aliases are trimmed and deduplicated, and only non-empty string effort values are kept.
+- **xAI cache**: the per-credential catalog cache prunes expired entries on every resolution (not only after a successful fetch) and is capped at 32 accounts.
+
+# v0.6.3 (2026-12-15)
+
+## Features
+- **Token Saver**: replace the single custom prompt with named presets that each hold a system prompt and example user/assistant conversations, managed and validated from the dashboard; the active preset's examples are prepended before the original messages across Messages, Responses, Chat Completions, Gemini, Kiro and Command Code request shapes (skipped when a conversation starts with tool output), and legacy single-prompt settings stay compatible.
+- **Claude**: add a Compact Model option to the Claude Code CLI setup — compaction requests marked by Claude Code route to that model, the gateway validates it and enforces API key access for both the chat and compact targets, strips the private header before forwarding, and restores the previous Claude settings when the option is cleared.
+- **API keys**: simplify the endpoint key editor — one pause/resume switch per key, a model-scope summary in the key list that opens the editor, and model access, usage limits and expiry saved together in one dialog with only changed fields sent; the model picker opens as a nested dialog so the editor keeps its state. (thanks @miqonee, #6114)
+
+## Fixes
+- **Dashboard rendering**: drop the full-screen ambient layer — three viewport-sized `blur(72px)` blobs with `will-change: transform` plus a `soft-light` noise overlay kept the GPU process busy on every page (hundreds of percent, under 10 FPS while moving the mouse) even when idle and with reduced motion/transparency; the static stage gradients remain, the poster-light layer stops animating, and `prefers-reduced-transparency` flattens its blend pass. (thanks @jerviscui, #6095)
+- **Dashboard loading**: ship a subset Material Symbols icon font instead of the full 3.8 MB font, defer Google Analytics until the browser is idle, keep provider registry data out of lightweight config imports, import the dashboard layout directly, stop preloading Usage charts on every dashboard page, and skip runtime i18n DOM scanning on English while caching locale files.
+- **Usage performance**: simplify topology effects and particle count with reduced-motion support, batch live SSE updates so period tables/charts recompute only when their data changes, share one relative-time clock, and isolate the Quota auto-refresh countdown.
+- **Dashboard visuals**: replace the animated landing background with static gradients, remove the navigation backdrop blur, drop the scrim backdrop blur and use a fade for modals, and remove the full-viewport light-theme blend layer.
+- **Usage**: sync live topology connections with chat requests — track concurrent requests independently, publish activity separately from batched usage stats, clear a connection as soon as its stream reaches a terminal event without dropping long-running streams, and keep in-flight requests alive with a 15-minute idle timeout.
+- **Usage**: keep provider topology nodes and edges visible during live activity updates — persist the node dimensions React Flow reports and force a DOM re-measure for any node still unmeasured after 250 ms. (thanks @minhtan143, #6092)
+- **Usage**: sort grouped rows by their displayed totals (cost, tokens, requests, last used) instead of the first detail row, sort the grouping column by its displayed name, and sort the Costs view Input and Output headers by the allocated cost fields. (thanks @kalaso, #6103)
+- **Models**: when every active API key is restricted, model tests select a key whose allow list matches the requested model (including the chat context marker), and test errors show under compatible-provider model rows. (thanks @mj10612, #6109)
+- **Providers**: count OAuth connections on API Key provider cards for dual-auth providers such as OpenDesign Go and OpenCode Go/Zen so card stats, status filters and toggles match the detail page. (thanks @hafizhlf, #6112)
+- **Command Code**: send CLI version 1.96.1 in the `x-command-code-version` identity header so requests pass the upstream version gate. (thanks @shroomgaze, #6107)
+
+# v0.6.2 (2026-12-13)
+
+## Features
+- **Cursor**: route AgentService streams through the configured HTTP proxy, support IDE session import on macOS and refresh eligible sessions automatically. Add Grok 4.7, 4.6, 4.5, 4 and 3, plus Grok Composer 2.5 and 2.
+- **Codex**: add GPT 6.3 Astra (`gpt-6.3-astra`) and its extended-context variant (`gpt-6.3-astra[1m]`), and update the Codex client version to 0.177.1 for model access.
+- **ChatGPT**: add a preview provider (`cgt`) for ChatGPT plans, separate from Codex and ChatGPT Web, with browser sign-in and one automatic retry if authorization fails with `invalid_grant`.
+- **Google AI Plan**: show the shared monthly allowance in Usage, including remaining quota and reset times for supported models.
+- **OpenDesign Go**: add device-code sign-in alongside API keys and let users enter a Control Key and Workspace ID directly on the quota card.
+- **MiniMax (China)**: add `MiniMax-M3.1-Flash`.
+
+## Fixes
+- **Codex**: keep queued requests eligible for failover for up to four minutes so an overload after a long wait no longer produces an empty HTTP 200 response.
+- **Pricing**: add rates for GPT 6.3 Astra and correct zero-cost estimates for GPT 6.2 Astra and Sol, including the pricing tier above 272K input tokens.
+- **Google AI Plan**: handle sign-in callbacks on the server, avoid repeated consent prompts and show authorization errors instead of a success page. An unsupported per-user quota check no longer marks a valid connection as failed.
+- **Antigravity**: request a Cloud Code project when an account has none and use the returned project ID to avoid first-use 403 errors.
+- **Kimi**: validate and route Moonshot Platform API keys through `api.moonshot.ai` instead of the Kimi Code endpoint, which rejected them with 401.
+- **Kiro**: translate OpenAI reasoning effort into a thinking budget for Claude models while preserving explicit Kiro settings and native GPT reasoning options.
+- **Ollama**: preserve accented text, CJK characters and emoji when a UTF-8 character spans two streaming chunks.
+- **Cursor**: report AgentService authentication errors instead of returning an empty reply.
+- **Dashboard**: remove the empty column from CLI tool cards, align sidebar spacing, simplify the total cost display and hide pagination on single-page quota lists.
 
 # v0.6.1 (2026-12-11)
 

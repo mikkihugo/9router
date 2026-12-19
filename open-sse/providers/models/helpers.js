@@ -64,3 +64,23 @@ export function opencodeFamilyFormats(modelId) {
   const base = modelId.replace(/\([^()]+\)\s*$/, "").trim();
   return OPENCODE_FAMILIES.find((f) => f.match.test(base)) || null;
 }
+
+// xAI serves the multi-agent family on the Responses endpoint only: every
+// spelling it advertises (the dated id grok-4.20-multi-agent-0309, the bare
+// family id grok-4.20-multi-agent and its -latest alias) answers 400
+// "Multi Agent requests are not allowed on chat completions" on
+// /v1/chat/completions. The curated registry pins one of them, so the family
+// rule covers the rest and the next one xAI publishes. A static regex keeps
+// the registry the routing authority: the live catalog supplies ids and
+// metadata, never the lane.
+const XAI_MULTI_AGENT_FAMILY = /^grok-[\d.]+-multi-agent($|[-_.])/i;
+
+export function xaiFamilyFormats(modelId) {
+  if (!modelId || typeof modelId !== "string") return null;
+  const base = modelId.replace(/\([^()]+\)\s*$/, "").trim();
+  if (!XAI_MULTI_AGENT_FAMILY.test(base)) return null;
+  return {
+    supportedFormats: [FORMATS.OPENAI_RESPONSES],
+    targetFormat: FORMATS.OPENAI_RESPONSES,
+  };
+}

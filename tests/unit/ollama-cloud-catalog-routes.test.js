@@ -294,4 +294,14 @@ describe('Ollama Cloud model listing', () => {
     expect(chat.some(m => m.id.startsWith('ollama-search/'))).toBe(false);
   });
 
+
+  it("exposes configured web fetch as a separate model in the webFetch listing", async () => {
+    state.connection = { id: "fetch", provider: "ollama", isActive: true, providerSpecificData: { enabledModels: [] } };
+    const fetchModels = await buildModelsList(["webFetch"], { skipDynamicFetch: true });
+    const chatModels = await buildModelsList(["llm"], { skipDynamicFetch: true });
+
+    expect(fetchModels).toContainEqual(expect.objectContaining({ id: "ollama/fetch", kind: "webFetch" }));
+    expect(chatModels.some((model) => model.id === "ollama/fetch")).toBe(false);
+  });
+
 });
