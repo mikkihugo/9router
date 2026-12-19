@@ -24,8 +24,8 @@
  *    Files: open-sse/providers/registry/ollama-local.js, open-sse/executors/ollama-local.js,
  *    open-sse/handlers/{embedding,tts}Providers/ollamaLocal.js. Unrelated to role 2.
  *
- * This file is role 2, the conversion layer. Pure functions only: no I/O, so every
- * mapping is unit-testable. Consumer: src/sse/handlers/ollamaServer.js.
+ * This file is role 2, the conversion layer. No network or storage I/O (it only reads
+ * the Response bodies it is given), so every mapping is unit-testable. Consumer: src/sse/handlers/ollamaServer.js.
  */
 
 /**
@@ -56,6 +56,10 @@ const THINK_ENABLED_EFFORT = "medium";
 const THINK_DISABLED_EFFORT = "none";
 const FALLBACK_TOOL_CALL_ID = "tool";
 const NDJSON_CONTENT_TYPE = "application/x-ndjson";
+const TRUNCATED_STREAM_MESSAGE = "upstream stream ended before the model finished";
+const ERROR_MESSAGE_MAX_LENGTH = 500;
+/** Headers that tell a client whether and when to retry (key limits, rate limits). */
+const RETRY_HEADER_NAMES = ["retry-after", "x-should-retry"];
 
 /** CORS headers every Ollama server route returns, including errors. */
 export const OLLAMA_CORS_HEADERS = {
@@ -63,6 +67,39 @@ export const OLLAMA_CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, DELETE, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "*",
 };
+
+/**
+ * An error in Ollama's shape: {"error": "..."} with the status and CORS headers.
+ * @param {string} message error text
+ * @param {number} status HTTP status
+ * @returns {Response} Ollama error response
+ */
+export function ollamaError(message, status) {
+  return Response.json({ error: message }, { status, headers: OLLAMA_CORS_HEADERS });
+}
+
+/**
+ * A gateway error response (OpenAI-shaped {error:{message}}, a key denial, or plain
+ * text) as an Ollama error with the same status and retry headers.
+ * @param {Response} response the gateway's error response
+ * @returns {Promise<Response>} Ollama error response
+ */
+export async function toOllamaErrorResponse(response) {
+  const text = await response.text().catch(() => "");
+  let message = text.slice(0, ERROR_MESSAGE_MAX_LENGTH) || `upstream returned ${response.status}`;
+  try {
+    const parsed = JSON.parse(text);
+    message = parsed?.error?.message || (typeof parsed?.error === "string" ? parsed.error : message);
+  } catch {
+    // Not JSON: keep the raw text.
+  }
+  const errorResponse = ollamaError(message, response.status);
+  for (const name of RETRY_HEADER_NAMES) {
+    const value = response.headers.get(name);
+    if (value !== null) errorResponse.headers.set(name, value);
+  }
+  return errorResponse;
+}
 
 /**
  * Map Ollama's Modelfile options to OpenAI request fields. num_predict -1 or 0 means
@@ -414,7 +451,8 @@ function collectToolCallDeltas(pending, deltas) {
  * done:false line when the model has finished; exactly one done:true line closes the
  * stream, with done_reason and the token counts (the usage chunk arrives after the
  * finish_reason chunk, so the closing line waits for [DONE] or the end of the body).
- * An error frame ends the stream with one {"error": "..."} line and no done line.
+ * An error frame ends the stream with one {"error": "..."} line and no done line; so
+ * does a body that ends with neither [DONE] nor a finish_reason (a truncated answer).
  * An SSE line that is not JSON is skipped.
  * @param {Response} response OpenAI-compatible SSE response from the gateway
  * @param {string} model the Ollama model name to echo
@@ -485,7 +523,11 @@ export function openAiStreamToOllama(response, model, kind) {
     },
     flush(controller) {
       handleLine(controller, (buffer + decoder.decode()).trim());
-      finish(controller);
+      if (finished) return;
+      // Neither [DONE] nor a finish_reason: the upstream stopped mid-answer. A clean
+      // done line would make a truncated answer (or truncated tool arguments) look complete.
+      if (finishReason) finish(controller);
+      else failStream(controller, TRUNCATED_STREAM_MESSAGE);
     },
   });
 

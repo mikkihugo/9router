@@ -193,10 +193,17 @@ describe("openAiStreamToOllama", () => {
     expect(result.at(-1).done_reason).toBe("length");
   });
 
-  it("closes with one done line when the body ends without [DONE]", async () => {
-    const result = await lines(sse([{ choices: [{ delta: { content: "a" } }] }], { done: false }), "chat");
+  it("closes with one done line when the body ends after a finish_reason without [DONE]", async () => {
+    const result = await lines(sse([{ choices: [{ delta: { content: "a" }, finish_reason: "stop" }] }], { done: false }), "chat");
 
     expect(result.filter((line) => line.done)).toHaveLength(1);
+  });
+
+  it("ends a truncated stream (no [DONE], no finish_reason) with an error and no done line", async () => {
+    const result = await lines(sse([{ choices: [{ delta: { content: "a" } }] }], { done: false }), "chat");
+
+    expect(result.at(-1)).toEqual({ error: "upstream stream ended before the model finished" });
+    expect(result.some((line) => line.done)).toBe(false);
   });
 
   it("streams thinking deltas as message.thinking", async () => {
