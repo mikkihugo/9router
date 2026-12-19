@@ -23,6 +23,7 @@ import * as log from "../utils/logger.js";
 
 const QUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent";
 const QUOTA_POOL_NAME = "general";
+const PLAN_LIMIT_TEXT = "token plan usage limit";
 const EXHAUSTED_PERCENT = 100;
 // A genuinely limited account keeps failing requests, so cap the probes at one
 // quota read per connection every 5 min instead of adding one GET per request.
@@ -65,10 +66,13 @@ function buildProxyOptions(config) {
   };
 }
 
+// Other failures without a model also write an account-wide lock (a 5xx, a generic
+// 429). Only the lock written for the plan limit is the quota's to release.
 function isPlanLimitLock(connection, model) {
   return Boolean(connection.apiKey)
     && Boolean(connection[MODEL_LOCK_ALL])
-    && isModelLockActive(connection, model);
+    && isModelLockActive(connection, model)
+    && String(connection.lastError || "").toLowerCase().includes(PLAN_LIMIT_TEXT);
 }
 
 /**

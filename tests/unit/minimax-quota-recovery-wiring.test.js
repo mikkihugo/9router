@@ -44,6 +44,7 @@ const lockedConnection = {
   priority: 1,
   testStatus: "unavailable",
   errorCode: 402,
+  lastError: "[402]: The Token Plan usage limit has been reached.",
   modelLock___all: "2099-01-01T00:00:00.000Z",
 };
 

@@ -48,6 +48,7 @@ function lockedConnection(overrides = {}) {
     testStatus: "unavailable",
     errorCode: 429,
     lastErrorAt: "2026-12-19T10:00:00.000Z",
+    lastError: "[429]: Token Plan usage limit reached: Upgrade your Token Plan (2056)",
     modelLock___all: LOCK_UNTIL,
     ...overrides,
   };
@@ -120,6 +121,18 @@ describe("recoverMinimaxRateLimitLocks", () => {
 
     expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
     expect(mocks.proxyAwareFetch).not.toHaveBeenCalled();
+  });
+
+  it("does not probe an account-wide lock that came from another failure", async () => {
+    mocks.getProviderConnections.mockResolvedValue([
+      lockedConnection({ errorCode: 500, lastError: "[500]: upstream exploded" }),
+    ]);
+    stubQuota(quotaPayload("0%"));
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
+    expect(mocks.proxyAwareFetch).not.toHaveBeenCalled();
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
 
   it("keeps a lock that a newer plan-limit error replaced while the probe was in flight", async () => {
