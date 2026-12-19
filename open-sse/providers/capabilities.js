@@ -450,11 +450,9 @@ export const PROVIDER_CAPABILITIES = {
   },
   // Ollama Cloud — the generic *deepseek-v4* pattern misses the vision badge
   // the library page publishes for this model (text+image in, 1M context).
-  // ponytail: thinkingFormat stays "deepseek" to preserve today's body shape;
-  // Ollama's native toggle is the top-level `think` field (bool or
-  // low/medium/high/max), which no format in thinkingUnified.js emits yet —
-  // openai-to-ollama.js drops it. Wire a "think" format when thinking on
-  // Ollama Cloud is actually needed.
+  // thinkingFormat "deepseek" applies on the OpenAI-shaped lanes only: on the native
+  // Ollama wire (target format "ollama") thinkingUnified.js writes Ollama's own
+  // top-level `think` field instead, whatever the model's thinkingFormat.
   "ollama": {
     "deepseek-v4.1-flash:cloud": { vision: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1000000, maxOutput: 384000 },
   },

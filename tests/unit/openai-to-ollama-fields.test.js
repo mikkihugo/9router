@@ -31,6 +31,12 @@ describe("applyThinking for the Ollama wire", () => {
     expect([body.think, body.reasoning_effort, body.enable_thinking, body.thinking]).toEqual([false, undefined, undefined, undefined]);
   });
 
+  it("writes think false, not the model's deepseek thinking shape, for an Ollama deepseek model", () => {
+    const body = applyThinking("ollama", "deepseek-v4.1-flash:cloud", { model: "deepseek-v4.1-flash:cloud" }, "ollama", { mode: "none" });
+
+    expect([body.think, body.thinking]).toEqual([false, undefined]);
+  });
+
   it("writes the level as think for gpt-oss", () => {
     const body = applyThinking("ollama", "gpt-oss:120b", { model: "gpt-oss:120b" }, "ollama", { mode: "level", level: "high" });
 

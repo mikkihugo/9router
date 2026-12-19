@@ -1,5 +1,3 @@
-// OLLAMA CLOUD side (upstream provider): requests the gateway SENDS to ollama.com.
-// Not the Ollama server API the gateway exposes to Ollama clients. Role map: top of open-sse/services/ollamaServer.js.
 export default {
   id: "ollama",
   priority: 30,

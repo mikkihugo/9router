@@ -30,24 +30,22 @@ import {
   openAiToOllamaEmbedding,
   openAiToOllamaGenerate,
   openAiStreamToOllama,
+  ollamaError,
+  toOllamaErrorResponse,
 } from "open-sse/services/ollamaServer.js";
+
+export { ollamaError, toOllamaErrorResponse };
 
 /** keep_alive 0, "0" or a zero duration ("0s", "0m") means unload, as in Ollama. */
 const ZERO_DURATION = /^0+(\.0+)?(ns|us|µs|ms|s|m|h)?$/;
 const INTERNAL_ERROR_STATUS = 500;
 const NOT_FOUND_STATUS = 404;
-/** Headers that tell a client whether and when to retry (key limits, rate limits). */
-const RETRY_HEADER_NAMES = ["retry-after", "x-should-retry"];
 let translatorsReady = false;
 
 async function ensureTranslators() {
   if (translatorsReady) return;
   await initTranslators();
   translatorsReady = true;
-}
-
-export function ollamaError(message, status) {
-  return Response.json({ error: message }, { status, headers: OLLAMA_CORS_HEADERS });
 }
 
 export function ollamaPreflight() {
@@ -77,24 +75,6 @@ function forwardAsJson(request, payload) {
   headers.delete("content-length");
   headers.set("content-type", "application/json");
   return new Request(request.url, { method: "POST", headers, body: JSON.stringify(payload) });
-}
-
-// Gateway errors are OpenAI-shaped ({error:{message}}); Ollama clients read {error: "..."}.
-export async function toOllamaErrorResponse(response) {
-  const text = await response.text().catch(() => "");
-  let message = text.slice(0, 500) || `upstream returned ${response.status}`;
-  try {
-    const parsed = JSON.parse(text);
-    message = parsed?.error?.message || (typeof parsed?.error === "string" ? parsed.error : message);
-  } catch {
-    // Not JSON: keep the raw text.
-  }
-  const errorResponse = ollamaError(message, response.status);
-  for (const name of RETRY_HEADER_NAMES) {
-    const value = response.headers.get(name);
-    if (value !== null) errorResponse.headers.set(name, value);
-  }
-  return errorResponse;
 }
 
 /**

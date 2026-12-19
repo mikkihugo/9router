@@ -1,7 +1,7 @@
 // OLLAMA SERVER (role 2 of the map at the top of open-sse/services/ollamaServer.js): POST /api/show, model details.
 import { findModelEntry, toOllamaShow } from "open-sse/services/ollamaModelInfo.js";
 import { listModelsForOllamaClient } from "@/sse/services/ollamaModelCatalog.js";
-import { toOllamaErrorResponse } from "@/sse/handlers/ollamaServer.js";
+import { toOllamaErrorResponse } from "open-sse/services/ollamaServer.js";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
