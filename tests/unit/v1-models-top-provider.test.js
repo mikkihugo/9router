@@ -59,7 +59,7 @@ describe("/v1/models token limit publication", () => {
     });
   });
 
-  it("publishes_top_provider_matching_the_snake_case_fields", async () => {
+  it("publishes_top_provider_context_length_matching_the_snake_case_field", async () => {
     // The nested block must not be able to disagree with the top-level fields.
     const models = await publish({
       connections: [{
@@ -73,6 +73,20 @@ describe("/v1/models token limit publication", () => {
     const entry = models.find((model) => model.id === "ocg/longcat-2.5");
 
     expect(entry.top_provider.context_length).toBe(entry.context_length);
+  });
+
+  it("publishes_top_provider_max_completion_tokens_matching_the_snake_case_field", async () => {
+    const models = await publish({
+      connections: [{
+        id: 1,
+        provider: "opencode-go",
+        isActive: true,
+        providerSpecificData: { enabledModels: ["longcat-2.5"] },
+      }],
+      combos: [],
+    });
+    const entry = models.find((model) => model.id === "ocg/longcat-2.5");
+
     expect(entry.top_provider.max_completion_tokens).toBe(entry.max_completion_tokens);
   });
 

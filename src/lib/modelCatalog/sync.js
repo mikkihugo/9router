@@ -187,18 +187,25 @@ function buildLimits(catalog, entries, localIds, snapshot, declaredLength) {
       }
       // One entry per provider+model: several upstream ids can normalize to the
       // same model (claude-opus-4-thinking:1024, :8192, :32768 …) and must not
-      // stack their modalities. This guard is for the modality pass only — the
-      // limits pass below must still see every record, so the last one carrying
-      // a limit for a baseId keeps the pick the old per-entry index made
-      // (openrouter's .../gemma-4-31b-it:free and .../gemma-4-31b-it normalize
-      // to one id and carry different windows, so first-vs-last is a choice that
-      // has to stay the one it was).
+      // stack their modalities or their list price. This guard covers the
+      // modality and pricing passes — both are the first record's answer, the
+      // one the old per-entry index published. The limits pass below must still
+      // see every record, so the last one carrying a limit for a baseId keeps
+      // the pick the old index made (openrouter's .../gemma-4-31b-it:free and
+      // .../gemma-4-31b-it normalize to one id and carry different windows, so
+      // first-vs-last is a choice that has to stay the one it was).
       const firstForId = !seen.has(id);
       if (firstForId) seen.add(id);
-      const pricing = toPricing(model?.cost);
-      if (pricing) {
-        for (const local of locals) prices[`${local}:${id}`] = pricing;
-        if (!locals.includes(providerId)) prices[`${providerId}:${id}`] = pricing;
+      // Prices are the gateway's list price, and a later colliding record
+      // (`:free`, `:tee`, a vendor alias) is the same model at a different
+      // tier: the first record is the one the old per-entry index published, so
+      // a later one must not overwrite it. pricingRepo reads this file.
+      if (firstForId) {
+        const pricing = toPricing(model?.cost);
+        if (pricing) {
+          for (const local of locals) prices[`${local}:${id}`] = pricing;
+          if (!locals.includes(providerId)) prices[`${providerId}:${id}`] = pricing;
+        }
       }
       const declared = {};
       for (const input of model?.modalities?.input || []) {
