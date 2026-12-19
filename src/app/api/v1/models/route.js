@@ -24,6 +24,7 @@ import {
 } from "@/lib/modelCatalog/subscriptionMetadata.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveXaiModels, mergeCuratedXaiModels } from "open-sse/services/xaiModels.js";
+import { resolveKimiModels, mergeCuratedKimiModels } from "open-sse/services/kimiModels.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
@@ -230,6 +231,29 @@ const LIVE_MODEL_RESOLVERS = {
     });
     if (!result?.models?.length) return null;
     return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
+  },
+  // Kimi Code serves its catalog from GET https://api.kimi.com/coding/v1/models
+  // with Bearer auth. The live rows carry the context window, the input
+  // modalities and the thinking efforts of each model; the curated entries stay
+  // the fallback for the platform lineup the Code catalog does not describe.
+  kimi: async (conn) => {
+    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    const result = await resolveKimiModels({
+      accessToken: conn.accessToken,
+      apiKey: conn.apiKey,
+      providerSpecificData: conn.providerSpecificData || {},
+    }, {
+      log: console,
+      proxyOptions: {
+        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+        connectionProxyUrl: proxy.connectionProxyUrl || "",
+        connectionNoProxy: proxy.connectionNoProxy || "",
+        vercelRelayUrl: proxy.vercelRelayUrl || "",
+        strictProxy: proxy.strictProxy === true,
+      },
+    });
+    if (!result?.models?.length) return null;
+    return { models: mergeCuratedKimiModels(result.models, PROVIDER_MODELS.kimi || []) };
   },
   cursor: async (conn) => {
     const result = await resolveCursorModels({
