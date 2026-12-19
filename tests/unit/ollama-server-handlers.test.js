@@ -53,6 +53,17 @@ describe("POST /api/chat", () => {
     expect(JSON.parse(await mocks.handleChat.mock.calls[0][0].text()).stream).toBe(true);
     expect(lines[0].message.content).toBe("he");
     expect(lines.at(-1).done).toBe(true);
+    expect(lines.filter((line) => line.done)).toHaveLength(1);
+  });
+
+  it("answers 500 in the Ollama error shape when the gateway throws", async () => {
+    mocks.handleChat.mockRejectedValue(new Error("boom"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await handleOllamaChat(post({ model: "m", messages: [{ role: "user", content: "x" }] }));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "boom" });
   });
 
   it("keeps the caller's credentials on the forwarded request", async () => {

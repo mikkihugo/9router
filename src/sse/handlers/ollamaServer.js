@@ -10,14 +10,14 @@
  * open-sse/services/ollamaServer.js.
  *
  * Failure boundary: a bad request answers 400 in Ollama's {"error": "..."} shape; an
- * upstream failure keeps its status and message; routes that need a model store
- * (create, copy, delete, pull, push, blobs) answer 501.
+ * upstream failure keeps its status and message; an exception inside the gateway
+ * answers 500 in the same shape; routes that need a model store (create, copy,
+ * delete, pull, push, blobs) answer 501.
  */
 
 import { handleChat } from "@/sse/handlers/chat.js";
 import { handleEmbeddings } from "@/sse/handlers/embeddings.js";
 import { initTranslators } from "open-sse/translator/index.js";
-import { transformToOllama } from "open-sse/utils/ollamaTransform.js";
 import {
   OLLAMA_CORS_HEADERS,
   ollamaChatToOpenAi,
@@ -27,10 +27,11 @@ import {
   openAiToOllamaEmbed,
   openAiToOllamaEmbedding,
   openAiToOllamaGenerate,
-  shapeOllamaStream,
+  openAiStreamToOllama,
 } from "open-sse/services/ollamaServer.js";
 
 const KEEP_ALIVE_UNLOAD = 0;
+const INTERNAL_ERROR_STATUS = 500;
 let translatorsReady = false;
 
 async function ensureTranslators() {
@@ -93,7 +94,27 @@ function jsonResponse(payload) {
   return Response.json(payload, { headers: OLLAMA_CORS_HEADERS });
 }
 
-export async function handleOllamaChat(request) {
+/**
+ * Run a handler and turn an exception into Ollama's {"error": "..."} 500, so an
+ * Ollama client never gets the framework's HTML error page.
+ * @param {string} route route name for the log line
+ * @param {() => Promise<Response>} handler the request handler
+ * @returns {Promise<Response>} the handler's response or the 500
+ */
+async function answerWithOllamaErrors(route, handler) {
+  try {
+    return await handler();
+  } catch (error) {
+    console.error("Ollama server request failed", { route, error });
+    return ollamaError(error?.message || "internal error", INTERNAL_ERROR_STATUS);
+  }
+}
+
+export function handleOllamaChat(request) {
+  return answerWithOllamaErrors("/api/chat", () => answerOllamaChat(request));
+}
+
+async function answerOllamaChat(request) {
   const body = await readJsonBody(request);
   if (!body || typeof body.model !== "string" || !body.model) return ollamaError("model is required", 400);
   if (!Array.isArray(body.messages)) return ollamaError("messages is required", 400);
@@ -112,11 +133,15 @@ export async function handleOllamaChat(request) {
   const payload = ollamaChatToOpenAi(body);
   const response = await handleChat(forwardAsJson(request, payload));
   if (!response.ok) return toOllamaErrorResponse(response);
-  if (payload.stream) return shapeOllamaStream(transformToOllama(response, body.model), "chat");
+  if (payload.stream) return openAiStreamToOllama(response, body.model, "chat");
   return jsonResponse(openAiToOllamaChat(await response.json(), body.model));
 }
 
-export async function handleOllamaGenerate(request) {
+export function handleOllamaGenerate(request) {
+  return answerWithOllamaErrors("/api/generate", () => answerOllamaGenerate(request));
+}
+
+async function answerOllamaGenerate(request) {
   const body = await readJsonBody(request);
   if (!body || typeof body.model !== "string" || !body.model) return ollamaError("model is required", 400);
   if (body.prompt === undefined || body.prompt === "") {
@@ -133,7 +158,7 @@ export async function handleOllamaGenerate(request) {
   const payload = ollamaGenerateToOpenAi(body);
   const response = await handleChat(forwardAsJson(request, payload));
   if (!response.ok) return toOllamaErrorResponse(response);
-  if (payload.stream) return shapeOllamaStream(transformToOllama(response, body.model), "generate");
+  if (payload.stream) return openAiStreamToOllama(response, body.model, "generate");
   return jsonResponse(openAiToOllamaGenerate(await response.json(), body.model));
 }
 
@@ -148,9 +173,11 @@ async function forwardEmbeddings(request, convertResponse) {
 }
 
 export function handleOllamaEmbed(request) {
-  return forwardEmbeddings(request, openAiToOllamaEmbed);
+  return answerWithOllamaErrors("/api/embed", () => forwardEmbeddings(request, openAiToOllamaEmbed));
 }
 
 export function handleOllamaEmbedding(request) {
-  return forwardEmbeddings(request, (embeddingsResponse) => openAiToOllamaEmbedding(embeddingsResponse));
+  return answerWithOllamaErrors("/api/embeddings", () => (
+    forwardEmbeddings(request, (embeddingsResponse) => openAiToOllamaEmbedding(embeddingsResponse))
+  ));
 }

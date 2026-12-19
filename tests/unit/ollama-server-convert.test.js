@@ -9,7 +9,7 @@ import {
   openAiToOllamaEmbed,
   openAiToOllamaEmbedding,
   openAiToOllamaGenerate,
-  shapeOllamaStream,
+  openAiStreamToOllama,
 } from "../../open-sse/services/ollamaServer.js";
 
 const COMPLETION = {
@@ -37,6 +37,23 @@ describe("ollamaChatToOpenAi", () => {
     expect(messages[0].content[1].image_url.url).toBe("data:image/png;base64,AAAA");
   });
 
+  it.each([
+    ["/9j/4AAQ", "image/jpeg"],
+    ["iVBORw0KGgoAAA", "image/png"],
+    ["R0lGODlh", "image/gif"],
+    ["UklGRiQA", "image/webp"],
+  ])("labels the image %s as %s", (base64, mimeType) => {
+    const { messages } = ollamaGenerateToOpenAi({ model: "m", prompt: "see", images: [base64] });
+
+    expect(messages[0].content[1].image_url.url).toBe(`data:${mimeType};base64,${base64}`);
+  });
+
+  it("passes an image that is already a data URL through unchanged", () => {
+    const { messages } = ollamaGenerateToOpenAi({ model: "m", prompt: "see", images: ["data:image/jpeg;base64,/9j/"] });
+
+    expect(messages[0].content[1].image_url.url).toBe("data:image/jpeg;base64,/9j/");
+  });
+
   it("serialises tool call arguments and maps a tool result", () => {
     const { messages } = ollamaChatToOpenAi({
       model: "m",
@@ -47,7 +64,32 @@ describe("ollamaChatToOpenAi", () => {
     });
 
     expect(messages[0].tool_calls[0].function.arguments).toBe('{"a":1}');
-    expect(messages[1]).toMatchObject({ role: "tool", tool_call_id: "f" });
+    expect(messages[1]).toMatchObject({ role: "tool", tool_call_id: messages[0].tool_calls[0].id });
+  });
+
+  it("links each tool result to the assistant call with the same name", () => {
+    const { messages } = ollamaChatToOpenAi({
+      model: "m",
+      messages: [
+        { role: "assistant", content: "", tool_calls: [{ function: { name: "a" } }, { function: { name: "b" } }] },
+        { role: "tool", content: "rb", tool_name: "b" },
+        { role: "tool", content: "ra", tool_name: "a" },
+      ],
+    });
+    const [callA, callB] = messages[0].tool_calls;
+
+    expect([messages[1].tool_call_id, messages[2].tool_call_id]).toEqual([callB.id, callA.id]);
+  });
+
+  it("gives tool calls of different turns different ids", () => {
+    const call = { role: "assistant", content: "", tool_calls: [{ function: { name: "f" } }] };
+    const { messages } = ollamaChatToOpenAi({
+      model: "m",
+      messages: [call, { role: "tool", content: "1", tool_name: "f" }, call, { role: "tool", content: "2", tool_name: "f" }],
+    });
+
+    expect(messages[2].tool_calls[0].id).not.toBe(messages[0].tool_calls[0].id);
+    expect(messages[3].tool_call_id).toBe(messages[2].tool_calls[0].id);
   });
 
   it.each([
@@ -59,6 +101,10 @@ describe("ollamaChatToOpenAi", () => {
 
   it("maps a think level to reasoning_effort", () => {
     expect(ollamaChatToOpenAi({ model: "m", messages: [], think: "max" }).reasoning_effort).toBe("high");
+  });
+
+  it.each([[true, "medium"], [false, "none"]])("maps think %s to reasoning_effort %s", (think, effort) => {
+    expect(ollamaChatToOpenAi({ model: "m", messages: [], think }).reasoning_effort).toBe(effort);
   });
 });
 
@@ -112,21 +158,73 @@ describe("embeddings", () => {
   });
 });
 
-describe("shapeOllamaStream", () => {
-  async function shaped(kind) {
-    const source = new Response('{"model":"m","message":{"role":"assistant","content":"a"},"done":false}\n{"model":"m","message":{"role":"assistant","content":""},"done":true}\n');
-    const text = await shapeOllamaStream(source, kind).text();
+describe("openAiStreamToOllama", () => {
+  function sse(chunks, { done = true } = {}) {
+    const body = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + (done ? "data: [DONE]\n\n" : "");
+    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+  }
+
+  async function lines(response, kind) {
+    const text = await openAiStreamToOllama(response, "m", kind).text();
     return text.trim().split("\n").map((line) => JSON.parse(line));
   }
 
-  it("adds created_at to chat lines", async () => {
-    expect((await shaped("chat"))[0].created_at).toBeTruthy();
+  const FINISHED = [
+    { choices: [{ delta: { content: "a" } }] },
+    { choices: [{ delta: {}, finish_reason: "stop" }] },
+    { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2 } },
+  ];
+
+  it("ends with exactly one done line", async () => {
+    const result = await lines(sse(FINISHED), "chat");
+
+    expect(result.filter((line) => line.done)).toHaveLength(1);
   });
 
-  it("renames message.content to response for generate", async () => {
-    const lines = await shaped("generate");
+  it("puts done_reason and the token counts on the done line", async () => {
+    const result = await lines(sse(FINISHED), "chat");
 
-    expect(lines[0]).toMatchObject({ response: "a", done: false });
-    expect(lines[0]).not.toHaveProperty("message");
+    expect(result.at(-1)).toMatchObject({ done: true, done_reason: "stop", prompt_eval_count: 5, eval_count: 2 });
+  });
+
+  it("reports length when the model hit the token limit", async () => {
+    const result = await lines(sse([{ choices: [{ delta: { content: "a" }, finish_reason: "length" }] }]), "chat");
+
+    expect(result.at(-1).done_reason).toBe("length");
+  });
+
+  it("closes with one done line when the body ends without [DONE]", async () => {
+    const result = await lines(sse([{ choices: [{ delta: { content: "a" } }] }], { done: false }), "chat");
+
+    expect(result.filter((line) => line.done)).toHaveLength(1);
+  });
+
+  it("streams thinking deltas as message.thinking", async () => {
+    const result = await lines(sse([{ choices: [{ delta: { reasoning_content: "hmm" } }] }]), "chat");
+
+    expect(result[0].message).toMatchObject({ thinking: "hmm", content: "" });
+  });
+
+  it("sends assembled tool calls before the done line", async () => {
+    const result = await lines(sse([
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { name: "f", arguments: '{"a":' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "1}" } }] }, finish_reason: "tool_calls" }] },
+    ]), "chat");
+
+    expect(result.at(-2).message.tool_calls).toEqual([{ function: { name: "f", arguments: { a: 1 } } }]);
+    expect(result.at(-1).done).toBe(true);
+  });
+
+  it("puts text and thinking at the top level for generate", async () => {
+    const result = await lines(sse([{ choices: [{ delta: { content: "a", reasoning_content: "t" } }] }]), "generate");
+
+    expect(result[0]).toMatchObject({ response: "a", thinking: "t", done: false });
+    expect(result[0]).not.toHaveProperty("message");
+  });
+
+  it("adds created_at to every line", async () => {
+    const result = await lines(sse(FINISHED), "generate");
+
+    expect(result.every((line) => typeof line.created_at === "string")).toBe(true);
   });
 });

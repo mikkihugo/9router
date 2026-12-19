@@ -5,7 +5,7 @@ import { parseSuffix, stripThinkingSuffix } from '../translator/concerns/thinkin
 // ollama.com /api/tags and /api/show to learn each Cloud model and its context length
 // (model_info["<architecture>.context_length"]). The opposite direction, the gateway
 // answering Ollama clients as a server, lives in ollamaServer.js / ollamaModelInfo.js.
-// See docs/OLLAMA.md.
+// Role map: top of open-sse/services/ollamaServer.js.
 // The public Cloud catalog is shared across connections; do not cache credentials.
 const BASE = 'https://ollama.com';
 const TTL_MS = 5 * 60 * 1000;

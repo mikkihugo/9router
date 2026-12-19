@@ -11,9 +11,10 @@
  *    use any gateway model, combo or custom model, with the /v1 access rule.
  *    Routes: src/app/api/{tags,show,chat,generate,embed,embeddings,ps,create,copy,
  *    delete,pull,push,blobs}/route.js. Handlers: src/sse/handlers/ollamaServer.js.
- *    Wire format: this file (Ollama <-> OpenAI chat), open-sse/services/ollamaModelInfo.js
- *    (tags details, show fields), open-sse/utils/ollamaTransform.js (SSE -> JSON lines).
- *    Behaviour: /api/chat and /api/generate stream NDJSON unless stream:false; an empty
+ *    Wire format: this file (Ollama <-> OpenAI chat, OpenAI SSE -> Ollama NDJSON),
+ *    open-sse/services/ollamaModelInfo.js (tags details, show fields).
+ *    Behaviour: /api/chat and /api/generate stream NDJSON unless stream:false, ending in
+ *    exactly one done:true line with done_reason and token counts; an empty
  *    prompt or messages answers done_reason load (unload for keep_alive 0); /api/ps is
  *    always empty (no model is held); management routes answer 501 (no model store);
  *    errors come back as {"error": "..."} with the upstream status.
@@ -38,7 +39,18 @@ const OLLAMA_OPTION_TO_OPENAI = {
   num_predict: "max_tokens",
 };
 const DEFAULT_IMAGE_MIME_TYPE = "image/png";
+/** Base64 prefixes of the image formats Ollama clients send; a provider rejects a wrong media type. */
+const IMAGE_MIME_BY_BASE64_PREFIX = [
+  ["/9j/", "image/jpeg"],
+  ["iVBORw0KGgo", "image/png"],
+  ["R0lGOD", "image/gif"],
+  ["UklGR", "image/webp"],
+];
 const REASONING_EFFORTS = new Set(["low", "medium", "high"]);
+/** think:true asks for thinking at the model's normal depth; think:false turns it off. */
+const THINK_ENABLED_EFFORT = "medium";
+const THINK_DISABLED_EFFORT = "none";
+const FALLBACK_TOOL_CALL_ID = "tool";
 const NDJSON_CONTENT_TYPE = "application/x-ndjson";
 
 /** CORS headers every Ollama server route returns, including errors. */
@@ -66,32 +78,42 @@ export function mapOllamaOptions(options) {
 }
 
 /**
+ * An Ollama image (bare base64, or already a data URL) to a data URL whose media type
+ * matches the bytes: Ollama sends no type, and providers reject a mismatched one.
+ * @param {string} image base64 image or data URL
+ * @returns {string} data URL
+ */
+function imageDataUrlOf(image) {
+  const text = String(image ?? "");
+  if (text.startsWith("data:")) return text;
+  const mimeType = IMAGE_MIME_BY_BASE64_PREFIX.find(([prefix]) => text.startsWith(prefix))?.[1];
+  return `data:${mimeType ?? DEFAULT_IMAGE_MIME_TYPE};base64,${text}`;
+}
+
+/**
  * A message body as a string, or as OpenAI content parts when images are present.
  * @param {string} text Ollama message content
- * @param {string[]|undefined} images base64 PNG images
+ * @param {string[]|undefined} images base64 images (PNG, JPEG, GIF or WebP)
  * @returns {string|object[]} OpenAI content
  */
 function contentWithImages(text, images) {
   if (!Array.isArray(images) || images.length === 0) return text;
   return [
     { type: "text", text },
-    ...images.map((base64) => ({
-      type: "image_url",
-      image_url: { url: `data:${DEFAULT_IMAGE_MIME_TYPE};base64,${base64}` },
-    })),
+    ...images.map((image) => ({ type: "image_url", image_url: { url: imageDataUrlOf(image) } })),
   ];
 }
 
 /**
  * One Ollama tool call to an OpenAI tool call, arguments serialised to a JSON string.
  * @param {object} call Ollama tool call ({function:{name,arguments}})
- * @param {number} index position, used when the call has no id
+ * @param {string} fallbackId id used when the call has none (Ollama clients send none)
  * @returns {object} OpenAI tool call
  */
-function toOpenAiToolCall(call, index) {
+function toOpenAiToolCall(call, fallbackId) {
   const args = call?.function?.arguments;
   return {
-    id: call?.id || `call_${index}`,
+    id: call?.id || fallbackId,
     type: "function",
     function: {
       name: call?.function?.name,
@@ -101,20 +123,44 @@ function toOpenAiToolCall(call, index) {
 }
 
 /**
- * An Ollama chat message to an OpenAI message; a tool message carries tool_call_id.
- * @param {object} message Ollama message ({role, content, images?, tool_calls?, tool_name?})
- * @returns {object} OpenAI message
+ * The id of the assistant tool call an Ollama tool result answers. Ollama links a
+ * result to its call by tool_name only, while OpenAI and Anthropic upstreams reject a
+ * tool_call_id that matches no earlier call: take the open call with the same name,
+ * else the oldest open call.
+ * @param {object} message Ollama tool message ({tool_name?, tool_call_id?})
+ * @param {{id:string,name:string}[]} openCalls assistant tool calls without a result yet
+ * @returns {string} tool_call_id
  */
-function toOpenAiMessage(message) {
-  const text = typeof message?.content === "string" ? message.content : "";
-  if (message?.role === "tool") {
-    return { role: "tool", content: text, tool_call_id: message.tool_call_id || message.tool_name || "tool" };
-  }
-  const converted = { role: message?.role, content: contentWithImages(text, message?.images) };
-  if (Array.isArray(message?.tool_calls) && message.tool_calls.length > 0) {
-    converted.tool_calls = message.tool_calls.map(toOpenAiToolCall);
-  }
-  return converted;
+function toolCallIdFor(message, openCalls) {
+  if (message.tool_call_id) return message.tool_call_id;
+  const call = openCalls.find((open) => open.name === message.tool_name) ?? openCalls[0];
+  return call?.id ?? message.tool_name ?? FALLBACK_TOOL_CALL_ID;
+}
+
+/**
+ * Ollama chat messages to OpenAI messages. Assistant tool calls get stable ids
+ * (call_<message>_<call>) and each tool result carries the id of the call it answers.
+ * @param {object[]} messages Ollama messages ({role, content, images?, tool_calls?, tool_name?})
+ * @returns {object[]} OpenAI messages
+ */
+function toOpenAiMessages(messages) {
+  let openCalls = [];
+  return messages.map((message, messageIndex) => {
+    const text = typeof message?.content === "string" ? message.content : "";
+    if (message?.role === "tool") {
+      const toolCallId = toolCallIdFor(message, openCalls);
+      openCalls = openCalls.filter((open) => open.id !== toolCallId);
+      return { role: "tool", content: text, tool_call_id: toolCallId };
+    }
+    const converted = { role: message?.role, content: contentWithImages(text, message?.images) };
+    if (Array.isArray(message?.tool_calls) && message.tool_calls.length > 0) {
+      converted.tool_calls = message.tool_calls.map((call, callIndex) => (
+        toOpenAiToolCall(call, `call_${messageIndex}_${callIndex}`)
+      ));
+      openCalls = converted.tool_calls.map((call) => ({ id: call.id, name: call.function.name }));
+    }
+    return converted;
+  });
 }
 
 /**
@@ -132,12 +178,14 @@ function responseFormatOf(format) {
 }
 
 /**
- * Ollama think (true, false or low/medium/high/max) to reasoning_effort: max becomes
- * high, booleans are dropped.
+ * Ollama think (true, false or low/medium/high/max) to reasoning_effort: true becomes
+ * medium, false becomes none (thinking off), max becomes high.
  * @param {boolean|string|undefined} think Ollama think field
  * @returns {string|undefined} reasoning_effort
  */
 function reasoningEffortOf(think) {
+  if (think === true) return THINK_ENABLED_EFFORT;
+  if (think === false) return THINK_DISABLED_EFFORT;
   if (typeof think !== "string") return undefined;
   if (think === "max") return "high";
   return REASONING_EFFORTS.has(think) ? think : undefined;
@@ -167,7 +215,7 @@ function sharedRequestFields(body) {
 export function ollamaChatToOpenAi(body) {
   const request = {
     ...sharedRequestFields(body),
-    messages: (Array.isArray(body.messages) ? body.messages : []).map(toOpenAiMessage),
+    messages: toOpenAiMessages(Array.isArray(body.messages) ? body.messages : []),
   };
   if (Array.isArray(body.tools) && body.tools.length > 0) request.tools = body.tools;
   return request;
@@ -314,55 +362,117 @@ export function openAiToOllamaEmbedding(embeddingsResponse) {
 }
 
 /**
- * One Ollama chat line to the final wire line: chat keeps message, generate renames
- * content to response, both gain created_at.
- * @param {object} parsed Ollama chat line from transformToOllama
+ * One Ollama stream line. Chat puts the text in message, generate in response; both
+ * carry thinking when present. A line with done:true also carries done_reason and the
+ * token counts.
+ * @param {string} model the Ollama model name to echo
  * @param {"chat"|"generate"} kind target endpoint
- * @returns {object} wire line
+ * @param {{content?:string, thinking?:string, toolCalls?:object[], done:boolean, doneReason?:string, usage?:object}} fields line content
+ * @returns {object} Ollama ChatResponse or GenerateResponse line
  */
-function toStreamLine(parsed, kind) {
-  const createdAt = parsed.created_at || new Date().toISOString();
-  if (kind === "chat") return { ...parsed, created_at: createdAt };
-  const line = { model: parsed.model, created_at: createdAt, response: parsed.message?.content ?? "", done: parsed.done };
-  if (parsed.done_reason) line.done_reason = parsed.done_reason;
+function toStreamLine(model, kind, fields) {
+  const line = { model, created_at: new Date().toISOString() };
+  if (kind === "chat") {
+    line.message = { role: "assistant", content: fields.content ?? "" };
+    if (fields.thinking) line.message.thinking = fields.thinking;
+    if (fields.toolCalls?.length) line.message.tool_calls = fields.toolCalls;
+  } else {
+    line.response = fields.content ?? "";
+    if (fields.thinking) line.thinking = fields.thinking;
+  }
+  line.done = fields.done;
+  if (fields.done) Object.assign(line, { done_reason: fields.doneReason }, usageFieldsOf(fields.usage));
   return line;
 }
 
 /**
- * Re-shape the NDJSON stream that transformToOllama produces (chat lines) into the
- * final wire format: add created_at, and for /api/generate rename message.content to
- * response. A line that is not JSON is dropped.
- * @param {Response} response NDJSON response from transformToOllama
- * @param {"chat"|"generate"} kind target endpoint
- * @returns {Response} NDJSON response in the endpoint's final shape
+ * Collect the streamed pieces of OpenAI tool calls (keyed by index) into whole calls.
+ * @param {Map<number,{name:string,arguments:string}>} pending calls seen so far
+ * @param {object[]} deltas delta.tool_calls of one chunk
  */
-export function shapeOllamaStream(response, kind) {
+function collectToolCallDeltas(pending, deltas) {
+  for (const delta of deltas) {
+    const index = delta.index ?? pending.size;
+    const call = pending.get(index) ?? { name: "", arguments: "" };
+    if (delta.function?.name) call.name += delta.function.name;
+    if (delta.function?.arguments) call.arguments += delta.function.arguments;
+    pending.set(index, call);
+  }
+}
+
+/**
+ * The gateway's OpenAI SSE stream to Ollama NDJSON for /api/chat or /api/generate.
+ * Text and thinking deltas become done:false lines; tool calls go out whole in one
+ * done:false line when the model has finished; exactly one done:true line closes the
+ * stream, with done_reason and the token counts (the usage chunk arrives after the
+ * finish_reason chunk, so the closing line waits for [DONE] or the end of the body).
+ * An SSE line that is not JSON is skipped.
+ * @param {Response} response OpenAI-compatible SSE response from the gateway
+ * @param {string} model the Ollama model name to echo
+ * @param {"chat"|"generate"} kind target endpoint
+ * @returns {Response} NDJSON response
+ */
+export function openAiStreamToOllama(response, model, kind) {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  const toolCalls = new Map();
   let buffer = "";
+  let finishReason;
+  let usage;
+  let finished = false;
 
-  const emit = (controller, line) => {
-    if (!line.trim()) return;
-    try {
-      controller.enqueue(encoder.encode(JSON.stringify(toStreamLine(JSON.parse(line), kind)) + "\n"));
-    } catch {
-      // A line that is not JSON cannot be shaped; drop it rather than break the stream.
-    }
+  const send = (controller, fields) => {
+    controller.enqueue(encoder.encode(JSON.stringify(toStreamLine(model, kind, fields)) + "\n"));
   };
 
-  const shaper = new TransformStream({
-    transform(chunk, controller) {
-      buffer += decoder.decode(chunk, { stream: true });
+  const finish = (controller) => {
+    if (finished) return;
+    finished = true;
+    if (kind === "chat" && toolCalls.size > 0) {
+      const calls = [...toolCalls.values()].map((call) => ({
+        function: { name: call.name, arguments: parseToolArguments(call.arguments) },
+      }));
+      send(controller, { toolCalls: calls, done: false });
+    }
+    send(controller, { done: true, doneReason: doneReasonOf(finishReason), usage });
+  };
+
+  const handleLine = (controller, line) => {
+    if (finished || !line.startsWith("data:")) return;
+    const data = line.slice("data:".length).trim();
+    if (data === "[DONE]") return finish(controller);
+    let chunk;
+    try {
+      chunk = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (chunk?.usage) usage = chunk.usage;
+    const choice = chunk?.choices?.[0];
+    if (!choice) return;
+    const delta = choice.delta || {};
+    const content = typeof delta.content === "string" ? delta.content : "";
+    const thinking = delta.reasoning_content || delta.reasoning || "";
+    if (content || thinking) send(controller, { content, thinking, done: false });
+    if (Array.isArray(delta.tool_calls)) collectToolCallDeltas(toolCalls, delta.tool_calls);
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+  };
+
+  const converter = new TransformStream({
+    transform(bytes, controller) {
+      buffer += decoder.decode(bytes, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
-      for (const line of lines) emit(controller, line);
+      for (const line of lines) handleLine(controller, line.trim());
     },
     flush(controller) {
-      emit(controller, buffer + decoder.decode());
+      handleLine(controller, (buffer + decoder.decode()).trim());
+      finish(controller);
     },
   });
 
-  return new Response(response.body.pipeThrough(shaper), {
+  const source = response.body ?? new Response("").body;
+  return new Response(source.pipeThrough(converter), {
     status: response.status,
     headers: { "Content-Type": NDJSON_CONTENT_TYPE, ...OLLAMA_CORS_HEADERS },
   });
