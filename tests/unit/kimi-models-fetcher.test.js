@@ -33,6 +33,7 @@ import {
   KIMI_MODELS_URL,
   KIMI_DISCOVERY_TIMEOUT_MS,
   MAX_CACHED_ACCOUNTS,
+  FAILURE_COOLDOWN_MS,
   clearKimiModelCache,
   kimiModelCacheSize,
   parseKimiModels,
@@ -287,6 +288,47 @@ describe("resolveKimiModels", () => {
       await resolveKimiModels({ accessToken: `token-${index}` }, { fetchFn });
     }
     expect(kimiModelCacheSize()).toBe(MAX_CACHED_ACCOUNTS);
+  });
+});
+
+describe("resolveKimiModels failure cooldown", () => {
+  beforeEach(() => {
+    clearKimiModelCache();
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("test_failed_listing_when_repeated_within_the_cooldown_does_not_fetch_again", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse({}, 500));
+    await resolveKimiModels({ accessToken: "tok" }, { fetchFn });
+    const second = await resolveKimiModels({ accessToken: "tok" }, { fetchFn });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(second.warning).toContain("500");
+  });
+
+  it("test_failed_listing_when_the_cooldown_has_passed_fetches_again", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse({}, 500));
+    await resolveKimiModels({ accessToken: "tok" }, { fetchFn });
+    vi.advanceTimersByTime(FAILURE_COOLDOWN_MS + 1);
+    await resolveKimiModels({ accessToken: "tok" }, { fetchFn });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("test_failed_listing_when_a_refresh_is_forced_fetches_again", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse({}, 500));
+    await resolveKimiModels({ accessToken: "tok" }, { fetchFn });
+    await resolveKimiModels({ accessToken: "tok" }, { fetchFn, forceRefresh: true });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("test_listings_when_concurrent_share_one_upstream_request", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse(RECORDED_KIMI_CATALOG));
+    const results = await Promise.all([
+      resolveKimiModels({ accessToken: "tok" }, { fetchFn }),
+      resolveKimiModels({ accessToken: "tok" }, { fetchFn }),
+    ]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(results.map((result) => result.models.length)).toEqual([6, 6]);
   });
 });
 
