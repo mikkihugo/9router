@@ -435,6 +435,24 @@ function buildOllamaSearchRequest(config, params) {
   };
 }
 
+// ── MiniMax M Plan web_search ────────────────────────────────────────────
+// POST https://api.minimax.io/v1/coding_plan/search { q }
+// Response: { organic: [{ title, link, snippet, date }], base_resp: { status_code, status_msg } }
+function buildMinimaxSearchRequest(config, params) {
+  return {
+    url: resolveBaseUrl(config, params),
+    init: {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "MM-API-Source": "Minimax-MCP",
+        ...(params.token ? { Authorization: `Bearer ${params.token}` } : {}),
+      },
+      body: JSON.stringify({ q: params.query }),
+    },
+  };
+}
+
 // ── GLM Coding plan MCP web_search_prime ──────────────────────────────────
 // POST https://api.z.ai/api/mcp/web_search_prime/mcp
 // JSON-RPC envelope: { jsonrpc, id, method: "tools/call",
@@ -480,6 +498,7 @@ const BUILDERS = {
   "xquik": buildXquikRequest,
   "tinyfish": buildTinyfishRequest,
   "ollama-search": buildOllamaSearchRequest,
+  "minimax": buildMinimaxSearchRequest,
   "glm": buildGlmSearchRequest,
 };
 
