@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/api/v1/models/route.js", () => ({ buildModelsList: vi.fn() }));
 vi.mock("@/sse/services/keyAccess.js", () => ({
@@ -17,6 +17,10 @@ function tagsRequest() {
 }
 
 describe("GET /api/tags", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(buildModelsList).mockResolvedValue(LISTED);
@@ -58,7 +62,6 @@ describe("GET /api/tags", () => {
     expect(response.status).toBe(500);
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
     expect((await response.json()).error).toBe("catalog down");
-    log.mockRestore();
   });
 
   it("answers the CORS preflight without a body", async () => {

@@ -7,7 +7,9 @@ const OLLAMA_UNKNOWN_TIME = new Date(0).toISOString();
 
 function toModifiedAt(createdSeconds) {
   if (!Number.isFinite(createdSeconds)) return OLLAMA_UNKNOWN_TIME;
-  return new Date(createdSeconds * 1000).toISOString();
+  const modified = new Date(createdSeconds * 1000);
+  // A finite but out-of-range value must not fail the whole listing.
+  return Number.isNaN(modified.getTime()) ? OLLAMA_UNKNOWN_TIME : modified.toISOString();
 }
 
 // models: entries of the /v1/models list ({ id, created? }). created is epoch

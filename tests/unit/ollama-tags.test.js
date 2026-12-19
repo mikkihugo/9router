@@ -24,6 +24,12 @@ describe("toOllamaTags", () => {
     expect(models[0].modified_at).toBe("1970-01-01T00:00:00.000Z");
   });
 
+  it("uses the epoch when created is finite but out of range", () => {
+    const { models } = toOllamaTags([{ id: "a", created: 1e20 }]);
+
+    expect(models[0].modified_at).toBe("1970-01-01T00:00:00.000Z");
+  });
+
   it("does not invent size, digest or details", () => {
     const { models } = toOllamaTags([{ id: "a", created: 1 }]);
 
