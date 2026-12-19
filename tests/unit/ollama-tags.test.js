@@ -30,11 +30,17 @@ describe("toOllamaTags", () => {
     expect(models[0].modified_at).toBe("1970-01-01T00:00:00.000Z");
   });
 
-  it("does not invent size or digest, and leaves the unknown detail fields empty", () => {
+  it("does not invent size, and leaves the unknown detail fields empty", () => {
     const { models } = toOllamaTags([{ id: "a", created: 1 }]);
 
-    expect(Object.keys(models[0]).sort()).toEqual(["details", "model", "modified_at", "name"]);
+    expect(Object.keys(models[0]).sort()).toEqual(["details", "digest", "model", "modified_at", "name"]);
     expect(models[0].details).toMatchObject({ parameter_size: "", quantization_level: "" });
+  });
+
+  it("gives every entry a digest of at least 12 characters, which ollama list slices", () => {
+    const { models } = toOllamaTags([{ id: "a" }]);
+
+    expect(models[0].digest).toBe("ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb");
   });
 
   it("skips entries without a string id and lists duplicates once", () => {
