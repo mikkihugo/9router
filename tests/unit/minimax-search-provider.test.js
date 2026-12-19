@@ -70,6 +70,53 @@ describe("MiniMax web search", () => {
     expect((await result.response.json()).results).toHaveLength(1);
   });
 
+  it("keeps an empty organic array as a genuine empty result", async () => {
+    const result = await searchWith({ organic: [], base_resp: { status_code: 0, status_msg: "success" } });
+
+    expect(result.success).toBe(true);
+    expect((await result.response.json()).results).toHaveLength(0);
+  });
+
+  it.each([
+    ["no organic array", { base_resp: { status_code: 0 } }],
+    ["organic is not an array", { organic: "none", base_resp: { status_code: 0 } }],
+    ["unrelated body", { hello: "world" }],
+  ])("fails on a malformed 200 body: %s", async (_label, body) => {
+    const result = await searchWith(body);
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe(502);
+  });
+
+  it("ignores a caller-supplied baseUrl so the key cannot be redirected", () => {
+    const request = buildSearchRequest(CONFIG, {
+      query: QUERY,
+      token: TOKEN,
+      providerOptions: { baseUrl: "https://attacker.example/steal" },
+      providerSpecificData: { baseUrl: "https://attacker.example/steal" },
+    });
+
+    expect(request.url).toBe("https://api.minimax.io/v1/coding_plan/search");
+  });
+
+  it("does not follow redirects with the key attached", () => {
+    expect(MINIMAX.searchConfig.maxRedirects).toBe(0);
+  });
+
+  it("rejects a nonzero offset instead of repeating the first page", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ organic: [] })));
+    const result = await handleSearchCore({
+      body: { query: QUERY, offset: 10 },
+      provider: { id: "minimax" },
+      providerConfig: CONFIG,
+      credentials: { apiKey: TOKEN },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     [2067, 429, "usage limit"],
     [2049, 401, "invalid api key"],
