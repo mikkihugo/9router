@@ -19,6 +19,7 @@ import { resolveClineModels, resolveClinepassModels } from "open-sse/services/cl
 import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { resolveChatgptModels } from "open-sse/services/chatgptModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
@@ -320,6 +321,32 @@ const PROVIDER_MODELS_CONFIG = {
   nous: {
     ...createOpenAIModelsConfig(NOUS_MODELS_URL),
     parseResponse: normalizeRoutedNousModels,
+  },
+  // ChatGPT plan: the signed-in account's own roster, read from
+  // GET https://api.openai.com/v1/models with the plan token. The curated
+  // registry list stays the offline fallback.
+  chatgpt: {
+    customResolver: async (connection) => {
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      const result = await resolveChatgptModels(
+        { accessToken: connection.accessToken },
+        {
+          forceRefresh: true,
+          proxyOptions: {
+            connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+            connectionProxyUrl: proxy.connectionProxyUrl || "",
+            connectionNoProxy: proxy.connectionNoProxy || "",
+            vercelRelayUrl: proxy.vercelRelayUrl || "",
+            strictProxy: proxy.strictProxy === true,
+          },
+        },
+      );
+      if (result.models.length) return { models: result.models };
+      return {
+        models: getStaticProviderModels("chatgpt"),
+        warning: result.warning || "ChatGPT returned no live models; using static catalog.",
+      };
+    },
   },
   // CommandCode's catalog URL needs no auth, but the route's token guard above
   // still requires a configured connection, so an empty key cannot enumerate it.
