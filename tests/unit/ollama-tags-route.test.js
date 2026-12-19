@@ -47,6 +47,15 @@ describe("GET /api/tags", () => {
     expect(body.models.map((m) => m.name)).toEqual(["team-combo"]);
   });
 
+  it("returns the denial and builds no catalog for a key that is over its limit", async () => {
+    vi.mocked(getKeyAccessContext).mockResolvedValue({ denied: new Response("limit reached", { status: 429 }) });
+
+    const response = await GET(tagsRequest());
+
+    expect(response.status).toBe(429);
+    expect(buildModelsList).not.toHaveBeenCalled();
+  });
+
   it("emits only name, model and modified_at per entry", async () => {
     const body = await (await GET(tagsRequest())).json();
 
@@ -55,7 +64,7 @@ describe("GET /api/tags", () => {
 
   it("answers 500 with CORS headers when the model list cannot be built", async () => {
     vi.mocked(buildModelsList).mockRejectedValue(new Error("catalog down"));
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
 
     const response = await GET(tagsRequest());
 

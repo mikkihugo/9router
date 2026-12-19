@@ -17,10 +17,10 @@ export async function OPTIONS() {
 // filtered by what the calling key may use.
 export async function GET(request) {
   try {
-    const models = await filterModelsListForKey(
-      await getKeyAccessContext(request),
-      await buildModelsList(["llm"]),
-    );
+    const accessContext = await getKeyAccessContext(request);
+    // An expired or over-limit key gets the denial, not the catalog.
+    if (accessContext?.denied) return accessContext.denied;
+    const models = await filterModelsListForKey(accessContext, await buildModelsList(["llm"]));
     return Response.json(toOllamaTags(models), { headers: CORS_HEADERS });
   } catch (error) {
     console.log("Error building Ollama tags:", error);
