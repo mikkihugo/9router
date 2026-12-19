@@ -70,7 +70,9 @@ function pruneExpiredCatalogs(now = Date.now()) {
 function rememberCatalog(token, models) {
   const now = Date.now();
   pruneExpiredCatalogs(now);
-  catalogCache.set(cacheKey(token), { expiresAt: now + CACHE_TTL_MS, models });
+  const key = cacheKey(token);
+  catalogCache.delete(key);
+  catalogCache.set(key, { expiresAt: now + CACHE_TTL_MS, models });
   // The oldest entry leaves when the cap is reached.
   while (catalogCache.size > MAX_CACHED_ACCOUNTS) {
     const oldest = catalogCache.keys().next().value;
@@ -331,6 +333,9 @@ export async function resolveXaiModels(credentials, options = {}) {
     proxyOptions,
   );
 
+  // A refresh rotates the token, and the next listing reads the rotated one, so
+  // the outcome is recorded under every key this discovery used.
+  const keys = new Set([key]);
   const discovery = (async () => { try {
     return await withDiscoveryTimeout(async (signal) => {
       let response = await request(accessToken, signal);
@@ -338,6 +343,7 @@ export async function resolveXaiModels(credentials, options = {}) {
         const refreshed = await refreshProviderCredentials("xai", credentials, log);
         if (refreshed?.accessToken) {
           accessToken = refreshed.accessToken;
+          keys.add(cacheKey(accessToken));
           try {
             await onCredentialsRefreshed?.(refreshed);
           } catch (error) {
@@ -361,8 +367,10 @@ export async function resolveXaiModels(credentials, options = {}) {
   } catch (error) {
     return { models: [], warning: `xAI model discovery failed: ${describeFailure(error)}` };
   } })().then((result) => {
-    if (result.models.length) failureCache.delete(key);
-    else rememberFailure(key, result.warning);
+    for (const usedKey of keys) {
+      if (result.models.length) failureCache.delete(usedKey);
+      else rememberFailure(usedKey, result.warning);
+    }
     return result;
   }).finally(() => inFlightDiscoveries.delete(key));
   inFlightDiscoveries.set(key, discovery);
