@@ -40,6 +40,6 @@ export async function POST(request) {
     return Response.json(toOllamaShow(entry), { headers: CORS_HEADERS });
   } catch (error) {
     console.log("Error building Ollama show:", error);
-    return errorResponse(error.message, 500);
+    return errorResponse(error?.message || "internal error", 500);
   }
 }

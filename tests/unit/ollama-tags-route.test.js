@@ -73,6 +73,13 @@ describe("GET /api/tags", () => {
     expect((await response.json()).error).toBe("catalog down");
   });
 
+  it("answers 500 with an error string when the failure has no message", async () => {
+    vi.mocked(buildModelsList).mockRejectedValue({});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(await (await GET(tagsRequest())).json()).toEqual({ error: "internal error" });
+  });
+
   it("answers the CORS preflight without a body", async () => {
     const response = await OPTIONS();
 

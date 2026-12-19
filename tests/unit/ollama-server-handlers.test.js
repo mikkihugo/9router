@@ -21,6 +21,7 @@ import {
   handleOllamaEmbedding,
   handleOllamaGenerate,
   ollamaUnsupported,
+  ollamaUnsupportedHead,
 } from "@/sse/handlers/ollamaServer.js";
 
 function post(body) {
@@ -75,6 +76,18 @@ describe("POST /api/chat", () => {
 
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "boom" });
+  });
+
+  it("drops the original body's content-encoding from the forwarded JSON request", async () => {
+    const request = new Request("http://localhost:20128/api/chat", {
+      method: "POST",
+      headers: { Authorization: "Bearer k", "Content-Encoding": "identity" },
+      body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "x" }], stream: false }),
+    });
+
+    await handleOllamaChat(request);
+
+    expect(mocks.handleChat.mock.calls[0][0].headers.get("content-encoding")).toBeNull();
   });
 
   it("keeps the caller's credentials on the forwarded request", async () => {
@@ -185,6 +198,12 @@ describe("embeddings", () => {
 });
 
 describe("management routes", () => {
+  it("answer HEAD with a 501 and no body", async () => {
+    const response = await ollamaUnsupportedHead("HEAD /api/blobs");
+
+    expect([response.status, await response.text()]).toEqual([501, ""]);
+  });
+
   it("answer 501 with an Ollama error", async () => {
     const response = ollamaUnsupported("POST /api/pull");
 
