@@ -6,13 +6,13 @@ import { addBufferToUsage, filterUsageForFormat } from "../../utils/usageTrackin
 import { createErrorResult } from "../../utils/error.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
-import { parseSSEToOpenAIResponse } from "./sseToJsonHandler.js";
+import { parseSSEToOpenAIResponse, pickAssistantMessageForChatCompletion, responsesFunctionCallsToToolCalls } from "./sseToJsonHandler.js";
 import { unwrapClineEnvelope } from "../../shared/clineEnvelope.js";
 import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
 import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
-import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
+import { ROLE, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK } from "../../translator/schema/index.js";
 
 /**
  * Convert an OpenAI Chat Completions non-streaming response body into the
@@ -92,10 +92,72 @@ function openAICompletionToResponses(responseBody, customToolNames = null) {
 }
 
 /**
+ * Convert an OpenAI Responses API body (object:"response", output:[...]) into
+ * an OpenAI Chat Completions body.
+ *
+ * The Responses wire always requests stream:true, but an upstream may answer
+ * HTTP 200 application/json instead of SSE. The non-streaming path then holds a
+ * Responses body and has to pivot it to the OpenAI shape — the same pivot the
+ * SSE path performs in sseToJsonHandler.js.
+ */
+function openaiResponsesToChatCompletion(responseBody, model) {
+  const output = Array.isArray(responseBody?.output) ? responseBody.output : [];
+  const { textContent } = pickAssistantMessageForChatCompletion(output);
+  const toolCalls = responsesFunctionCallsToToolCalls(output);
+  const hasToolCalls = toolCalls.length > 0;
+
+  // Responses usage is cache-inclusive: the cached tokens ride in
+  // input_tokens_details, so prompt_tokens must not add them a second time.
+  const usage = responseBody?.usage || {};
+  const promptTokens = usage.input_tokens || 0;
+  const completionTokens = usage.output_tokens || 0;
+  const cachedTokens = usage.cached_tokens ?? usage.input_tokens_details?.cached_tokens;
+
+  const status = responseBody?.status;
+  const responseDone = status === "completed" || status === "done";
+  const finishReason = hasToolCalls
+    ? OPENAI_FINISH.TOOL_CALLS
+    : (responseDone ? OPENAI_FINISH.STOP : (status || OPENAI_FINISH.STOP));
+
+  return {
+    id: responseBody?.id || `chatcmpl-${Date.now()}`,
+    object: "chat.completion",
+    created: responseBody?.created_at || Math.floor(Date.now() / 1000),
+    model: responseBody?.model || model || MODEL_FALLBACK,
+    choices: [{
+      index: 0,
+      message: {
+        role: ROLE.ASSISTANT,
+        content: textContent || (hasToolCalls ? null : ""),
+        ...(hasToolCalls ? { tool_calls: toolCalls } : {}),
+      },
+      finish_reason: finishReason,
+    }],
+    usage: {
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      total_tokens: usage.total_tokens || promptTokens + completionTokens,
+      ...(cachedTokens ? { prompt_tokens_details: { cached_tokens: cachedTokens } } : {}),
+    },
+  };
+}
+
+/**
  * Translate non-streaming response body from provider format → OpenAI format.
  */
-export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null) {
+export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, model = null) {
   if (targetFormat === sourceFormat) return responseBody;
+  // Provider answered in the Responses shape although the client speaks another
+  // format: pivot to Chat Completions first, then to the client's format.
+  if (targetFormat === FORMATS.OPENAI_RESPONSES && sourceFormat !== FORMATS.OPENAI_RESPONSES) {
+    return translateNonStreamingResponse(
+      openaiResponsesToChatCompletion(responseBody, model),
+      FORMATS.OPENAI,
+      sourceFormat,
+      customToolNames,
+      model
+    );
+  }
   // Provider responded in OpenAI Chat Completions shape but the client speaks
   // Responses API — convert so tool_calls/text surface as Responses `output`.
   if (targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.OPENAI_RESPONSES) {
@@ -291,7 +353,7 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
   if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
   const translatedResponse = needsTranslation(targetFormat, sourceFormat)
-    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames)
+    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames, model)
     : responseBody;
   const isClaudeMessageResponse = sourceFormat === FORMATS.CLAUDE && translatedResponse?.type === "message";
   // Responses-format translation produces a `object:"response"` body with no

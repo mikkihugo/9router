@@ -81,6 +81,22 @@ const RESPONSES_RESPONSE_BODY = {
     status: "completed",
     content: [{ type: "output_text", text: "ok", annotations: [] }],
   }],
+  usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+};
+
+const RESPONSES_TOOL_RESPONSE_BODY = {
+  id: "resp_2",
+  object: "response",
+  created_at: 0,
+  status: "completed",
+  model: "test",
+  output: [{
+    type: "function_call",
+    id: "fc_1",
+    call_id: "call_1",
+    name: "shell",
+    arguments: "{\"cmd\":\"ls\"}",
+  }],
 };
 
 const CHAT_RESPONSE_BODY = {
@@ -93,7 +109,8 @@ const CHAT_RESPONSE_BODY = {
 
 // Drive one chat request through the real handler and the real executor and
 // report the URL and the body that went on the wire.
-async function requestUpstream(model, sourceFormat = "openai") {
+async function requestUpstream(model, sourceFormat = "openai", overrides = {}) {
+  const { upstreamJson = false, responseBody = RESPONSES_RESPONSE_BODY } = overrides;
   fetchStub.mockReset();
   // The translator pins stream:true on the Responses wire, and xAI then
   // answers with SSE; a non-streaming body answers JSON.
@@ -101,7 +118,7 @@ async function requestUpstream(model, sourceFormat = "openai") {
     if (!String(url).endsWith("/responses")) {
       return new Response(JSON.stringify(CHAT_RESPONSE_BODY), { status: 200, headers: { "content-type": "application/json" } });
     }
-    if (JSON.parse(options.body).stream === true) {
+    if (!upstreamJson && JSON.parse(options.body).stream === true) {
       const completed = { type: "response.completed", response: RESPONSES_RESPONSE_BODY };
       const events = [
         { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", status: "in_progress", content: [] } },
@@ -115,7 +132,7 @@ async function requestUpstream(model, sourceFormat = "openai") {
         headers: { "content-type": "text/event-stream" },
       });
     }
-    return new Response(JSON.stringify(RESPONSES_RESPONSE_BODY), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(responseBody), { status: 200, headers: { "content-type": "application/json" } });
   });
 
   const body = sourceFormat === "openai-responses"
@@ -124,7 +141,14 @@ async function requestUpstream(model, sourceFormat = "openai") {
       stream: false,
       input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }],
     }
-    : { model: `xai/${model}`, stream: false, max_tokens: 16, messages: [{ role: "user", content: "hi" }] };
+    : sourceFormat === "claude"
+      ? {
+        model: `xai/${model}`,
+        stream: false,
+        max_tokens: 16,
+        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      }
+      : { model: `xai/${model}`, stream: false, max_tokens: 16, messages: [{ role: "user", content: "hi" }] };
 
   const result = await handleChatCore({
     body,
@@ -230,5 +254,66 @@ describe("xAI multi-agent routing (via the real handleChatCore and executor)", (
     const { result, url } = await requestUpstream("grok-4.20-multi-agent", "openai-responses");
     expect(result.success).toBe(true);
     expect(url).toBe(RESPONSES_URL);
+  });
+});
+
+// The Responses wire pins stream:true, but an upstream may still answer
+// HTTP 200 application/json with a Responses body. The non-streaming path
+// must hand the client its own format, not the raw Responses body.
+describe("xAI multi-agent with a JSON (non-SSE) Responses answer", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("test_chat_client_when_the_upstream_answers_json_gets_a_chat_completion", async () => {
+    const { result, sentBody } = await requestUpstream("grok-4.20-multi-agent", "openai", { upstreamJson: true });
+    expect(sentBody.stream).toBe(true);
+    expect(result.success).toBe(true);
+    const body = await result.response.json();
+    expect(body.object).toBe("chat.completion");
+    expect(body.choices[0].message.role).toBe("assistant");
+    expect(body.choices[0].message.content).toBe("ok");
+    expect(body.output).toBeUndefined();
+  });
+
+  it("test_chat_client_when_the_upstream_answers_json_gets_the_usage", async () => {
+    const { result } = await requestUpstream("grok-4.20-multi-agent", "openai", { upstreamJson: true });
+    expect(result.success).toBe(true);
+    const body = await result.response.json();
+    // The Responses usage (input_tokens/output_tokens) is pivoted to the Chat
+    // Completions usage names; the non-streaming path then adds its buffer.
+    expect(body.usage.completion_tokens).toBe(1);
+    expect(body.usage.prompt_tokens).toBe(3 + 2000);
+  });
+
+  it("test_chat_client_when_the_upstream_answers_json_with_a_function_call_gets_tool_calls", async () => {
+    const { result } = await requestUpstream("grok-4.20-multi-agent", "openai", {
+      upstreamJson: true,
+      responseBody: RESPONSES_TOOL_RESPONSE_BODY,
+    });
+    expect(result.success).toBe(true);
+    const body = await result.response.json();
+    expect(body.object).toBe("chat.completion");
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("shell");
+    expect(body.choices[0].message.tool_calls[0].function.arguments).toBe("{\"cmd\":\"ls\"}");
+    expect(body.output).toBeUndefined();
+  });
+
+  it("test_claude_client_when_the_upstream_answers_json_gets_a_messages_body", async () => {
+    const { result } = await requestUpstream("grok-4.20-multi-agent", "claude", { upstreamJson: true });
+    expect(result.success).toBe(true);
+    const body = await result.response.json();
+    expect(body.type).toBe("message");
+    expect(body.content[0].type).toBe("text");
+    expect(body.content[0].text).toBe("ok");
+    expect(body.output).toBeUndefined();
+  });
+
+  it("test_responses_client_when_the_upstream_answers_json_still_gets_the_responses_body", async () => {
+    const { result } = await requestUpstream("grok-4.20-multi-agent", "openai-responses", { upstreamJson: true });
+    expect(result.success).toBe(true);
+    const body = await result.response.json();
+    expect(body.object).toBe("response");
+    expect(body.output[0].content[0].text).toBe("ok");
   });
 });
