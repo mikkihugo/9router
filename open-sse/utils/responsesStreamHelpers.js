@@ -11,6 +11,10 @@ const OPENAI_RESPONSES_TERMINAL_EVENTS = new Set([
   "error"
 ]);
 
+// How long a bare `error` event waits for the response.failed that normally
+// follows it, which carries the response object and its usage.
+export const RESPONSES_ERROR_TERMINAL_WAIT_MS = 2000;
+
 export function getOpenAIResponsesEventName(eventName, chunk) {
   if (eventName) return eventName;
   if (chunk && typeof chunk.type === "string") return chunk.type;
