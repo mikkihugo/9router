@@ -207,6 +207,8 @@ const LIVE_MODEL_RESOLVERS = {
   // does not serve.
   xai: async (conn) => {
     const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    // A failed proxy resolution must not fall through to a direct request.
+    if (proxy.source === "error") return null;
     const result = await resolveXaiModels({
       accessToken: conn.accessToken,
       apiKey: conn.apiKey,
@@ -220,6 +222,10 @@ const LIVE_MODEL_RESOLVERS = {
         connectionNoProxy: proxy.connectionNoProxy || "",
         vercelRelayUrl: proxy.vercelRelayUrl || "",
         strictProxy: proxy.strictProxy === true,
+        // The pool the connection names marks a proxy as intended: with a strict
+        // pool that resolved to nothing, proxyAwareFetch refuses instead of
+        // leaving over the direct address.
+        proxyPoolId: proxy.proxyPoolId || undefined,
       },
       onCredentialsRefreshed: async (refreshed) => {
         await updateProviderCredentials(conn.id, {

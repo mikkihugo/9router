@@ -67,6 +67,18 @@ const listModels = async (target = connection) => {
 };
 
 describe("xai dashboard model listing", () => {
+  it("test_listing_when_the_connection_names_a_proxy_pool_hands_the_pool_to_the_fetch", async () => {
+    const { createProviderConnection } = await import("@/models/index.js");
+    const pooled = await createProviderConnection({
+      provider: "xai", authType: "apikey", name: "xai-pool-test", apiKey: "pool-key", testStatus: "active",
+      providerSpecificData: { proxyPoolId: "pool-that-does-not-resolve" },
+    });
+    await listModels(pooled);
+    // proxyAwareFetch refuses a strict pool that resolved to nothing only when it
+    // is told a proxy was intended; a missing pool id would reach api.x.ai direct.
+    expect(fetchStub.mock.calls[0][2].proxyPoolId).toBe("pool-that-does-not-resolve");
+  });
+
   it("test_listing_when_xai_drops_a_curated_model_does_not_show_it", async () => {
     const ids = (await listModels()).models.map((model) => model.id);
     // grok-3 is a curated chat model the live catalog does not list: the live
