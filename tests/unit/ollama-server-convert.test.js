@@ -224,6 +224,15 @@ describe("openAiStreamToOllama", () => {
     expect(result.at(-2).message.tool_calls).toEqual([{ function: { name: "f", arguments: { a: 1 } } }]);
   });
 
+  it("joins indexless deltas that repeat the call id and name into one call", async () => {
+    const result = await lines(sse([
+      { choices: [{ delta: { tool_calls: [{ id: "c1", function: { name: "f", arguments: '{"a":' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ id: "c1", function: { name: "f", arguments: "1}" } }] }, finish_reason: "tool_calls" }] },
+    ]), "chat");
+
+    expect(result.at(-2).message.tool_calls).toEqual([{ function: { name: "f", arguments: { a: 1 } } }]);
+  });
+
   it("puts text and thinking at the top level for generate", async () => {
     const result = await lines(sse([{ choices: [{ delta: { content: "a", reasoning_content: "t" } }] }]), "generate");
 

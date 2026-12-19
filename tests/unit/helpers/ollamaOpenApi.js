@@ -25,6 +25,31 @@ export function loadSpecText() {
 }
 
 /**
+ * Split a flow sequence's inside on the commas that are not inside quotes.
+ * @param {string} inner text between [ and ]
+ * @returns {string[]} items
+ */
+function splitFlowItems(inner) {
+  const items = [];
+  let current = "";
+  let quote = null;
+  for (const char of inner) {
+    if (quote) {
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === ",") {
+      items.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  items.push(current);
+  return items;
+}
+
+/**
  * One inline YAML value. Flow sequences ([a, "b"]) become arrays and flow mappings
  * are read as JSON; Ollama's spec writes required, enum and type lists this way.
  * @param {string} raw inline value
@@ -34,7 +59,7 @@ function parseScalar(raw) {
   const value = raw.trim();
   if (value.startsWith("[") && value.endsWith("]")) {
     const inner = value.slice(1, -1).trim();
-    return inner ? inner.split(",").map((item) => parseScalar(item)) : [];
+    return inner ? splitFlowItems(inner).map((item) => parseScalar(item)) : [];
   }
   if (value.startsWith("{") && value.endsWith("}")) {
     try {
@@ -61,11 +86,6 @@ export function parseYaml(text) {
   const root = {};
   const stack = [{ indent: -1, value: root }];
   let pendingKey = null;
-
-  const ensureContainer = (parent, key, nextIndent) => {
-    const wantsList = /^\s*-\s/.test(lines[nextIndent] ?? "");
-    return wantsList ? [] : {};
-  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -99,7 +119,15 @@ export function parseYaml(text) {
     if (colon < 0) continue;
     const key = content.slice(0, colon).trim().replace(/^["']|["']$/g, "");
     const inline = content.slice(colon + 1).trim();
-    if (inline) {
+    if (/^[|>][+-]?$/.test(inline)) {
+      // Block scalar: the more-indented lines below are its text, not keys.
+      const text = [];
+      while (i + 1 < lines.length && (!lines[i + 1].trim() || lines[i + 1].match(/^ */)[0].length > indent)) {
+        text.push(lines[++i].trim());
+      }
+      if (!Array.isArray(parent)) parent[key] = text.join("\n").trim();
+      pendingKey = null;
+    } else if (inline) {
       if (Array.isArray(parent)) continue;
       parent[key] = parseScalar(inline);
       pendingKey = null;
@@ -111,7 +139,7 @@ export function parseYaml(text) {
         continue;
       }
       const nextIndent = next.match(/^ */)[0].length;
-      const container = ensureContainer(parent, key, i + 1);
+      const container = /^\s*-\s/.test(next) ? [] : {};
       parent[key] = container;
       stack.push({ indent, value: container });
       pendingKey = key;
@@ -149,6 +177,35 @@ const KNOWN_KEYWORDS = new Set([
   "minimum", "maximum", "minItems", "maxItems", "minLength", "maxLength", "pattern", "const",
   "x-mint", "x-codeSamples", "discriminator", "readOnly", "writeOnly",
 ]);
+
+/** RFC 3339 date-time, the only form Go's time.Time decodes. */
+const RFC3339_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * minimum, maximum, minItems, maxItems, minLength, maxLength, pattern and const.
+ * @param {object} schema resolved schema
+ * @param {*} value the value to check
+ * @param {string} at path label for messages
+ * @returns {string[]} problems
+ */
+function boundProblemsOf(schema, value, at) {
+  const problems = [];
+  if (typeof value === "number") {
+    if (schema.minimum !== undefined && value < schema.minimum) problems.push(`${at}: below minimum ${schema.minimum}`);
+    if (schema.maximum !== undefined && value > schema.maximum) problems.push(`${at}: above maximum ${schema.maximum}`);
+  }
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) problems.push(`${at}: fewer than ${schema.minItems} items`);
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) problems.push(`${at}: more than ${schema.maxItems} items`);
+  }
+  if (typeof value === "string") {
+    if (schema.minLength !== undefined && value.length < schema.minLength) problems.push(`${at}: shorter than ${schema.minLength}`);
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) problems.push(`${at}: longer than ${schema.maxLength}`);
+    if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) problems.push(`${at}: does not match ${schema.pattern}`);
+  }
+  if (schema.const !== undefined && value !== schema.const) problems.push(`${at}: is not ${JSON.stringify(schema.const)}`);
+  return problems;
+}
 
 /**
  * Keywords whose parsed value has the wrong shape: required and enum must be lists,
@@ -190,17 +247,21 @@ export function validateValue(spec, schema, value, at = "$") {
   const malformed = malformedKeywordsOf(resolved, at);
   if (malformed.length > 0) return malformed;
   if (resolved.nullable === true && value === null) return [];
-  if (resolved.oneOf || resolved.anyOf) {
-    const branches = resolved.oneOf || resolved.anyOf;
-    const results = branches.map((branch) => validateValue(spec, branch, value, at));
-    return results.some((problems) => problems.length === 0) ? [] : [`${at}: matches no allowed variant`];
+  if (resolved.oneOf) {
+    const matches = resolved.oneOf.filter((branch) => validateValue(spec, branch, value, at).length === 0).length;
+    if (matches !== 1) return [`${at}: matches ${matches} oneOf variants, expected exactly 1`];
   }
+  if (resolved.anyOf && !resolved.anyOf.some((branch) => validateValue(spec, branch, value, at).length === 0)) {
+    return [`${at}: matches no anyOf variant`];
+  }
+  const bounds = boundProblemsOf(resolved, value, at);
+  if (bounds.length > 0) return bounds;
   if (resolved.allOf) {
     return resolved.allOf.flatMap((branch) => validateValue(spec, branch, value, at));
   }
   if (resolved.enum && !resolved.enum.includes(value)) return [`${at}: ${JSON.stringify(value)} not in enum`];
 
-  if (resolved.format === "date-time" && typeof value === "string" && Number.isNaN(Date.parse(value))) {
+  if (resolved.format === "date-time" && typeof value === "string" && !RFC3339_DATE_TIME.test(value)) {
     // Ollama's Go client decodes these as time.Time and rejects anything else, "" included.
     return [`${at}: ${JSON.stringify(value)} is not a date-time`];
   }

@@ -32,7 +32,8 @@ import {
   openAiStreamToOllama,
 } from "open-sse/services/ollamaServer.js";
 
-const KEEP_ALIVE_UNLOAD = 0;
+/** keep_alive 0, "0" or a zero duration ("0s", "0m") means unload, as in Ollama. */
+const ZERO_DURATION = /^0+(\.0+)?(ns|us|µs|ms|s|m|h)?$/;
 const INTERNAL_ERROR_STATUS = 500;
 const NOT_FOUND_STATUS = 404;
 /** Headers that tell a client whether and when to retry (key limits, rate limits). */
@@ -79,7 +80,7 @@ function forwardAsJson(request, payload) {
 }
 
 // Gateway errors are OpenAI-shaped ({error:{message}}); Ollama clients read {error: "..."}.
-async function toOllamaErrorResponse(response) {
+export async function toOllamaErrorResponse(response) {
   const text = await response.text().catch(() => "");
   let message = text.slice(0, 500) || `upstream returned ${response.status}`;
   try {
@@ -107,7 +108,7 @@ async function toOllamaErrorResponse(response) {
  */
 async function answerLoadRequest(request, body, emptyAnswer) {
   const listed = await listModelsForOllamaClient(request);
-  if (listed.denied) return listed.denied;
+  if (listed.denied) return toOllamaErrorResponse(listed.denied);
   if (!findModelEntry(listed.models, body.model)) {
     return ollamaError(`model '${body.model}' not found`, NOT_FOUND_STATUS);
   }
@@ -129,12 +130,14 @@ async function answerLoadRequest(request, body, emptyAnswer) {
  */
 async function withResolvedModel(request, body) {
   const resolved = await resolveOllamaModelName(request, body.model);
-  if (resolved.denied) return resolved;
+  if (resolved.denied) return { denied: await toOllamaErrorResponse(resolved.denied) };
   return { body: { ...body, model: resolved.model } };
 }
 
 function loadOrUnloadReason(body) {
-  return body.keep_alive === KEEP_ALIVE_UNLOAD ? "unload" : "load";
+  const keepAlive = body.keep_alive;
+  const unload = keepAlive === 0 || (typeof keepAlive === "string" && ZERO_DURATION.test(keepAlive.trim()));
+  return unload ? "unload" : "load";
 }
 
 function jsonResponse(payload) {
