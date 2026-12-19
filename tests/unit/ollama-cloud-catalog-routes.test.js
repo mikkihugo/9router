@@ -70,10 +70,14 @@ describe('Ollama Cloud model listing', () => {
       const alias = await lookup('qwen3.5:cloud');
       const missing = await lookup('deepseek-v4-pro');
       const dated = await lookup('glm-5');
+      const tagged = await lookup('deepseek-v4.1-flash:cloud');
+      const taggedCanonical = await lookup('deepseek-v4.1-flash');
       expect(canonical.status).toBe(200);
       expect(dated.status).toBe(200);
+      expect(tagged.status).toBe(200);
+      expect(await tagged.json()).toEqual(await taggedCanonical.json());
       expect(missing.status).toBe(404);
-      expect(fetchCatalog.mock.calls.map(([url]) => url)).toEqual(Array(4).fill('https://ollama.com/api/tags'));
+      expect(fetchCatalog.mock.calls.map(([url]) => url)).toEqual(Array(6).fill('https://ollama.com/api/tags'));
       expect(alias.status).toBe(200);
       expect(await alias.json()).toEqual(await canonical.json());
     } finally {
