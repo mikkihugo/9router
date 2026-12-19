@@ -65,6 +65,12 @@ export const ERROR_RULES = [
   // NVIDIA NIM returns 400 with "degraded" when specific model cluster is unhealthy.
   // Lock only the degraded model (modelScoped: true) without locking the API key.
   { provider: "nvidia", text: "degraded", cooldownMs: 15 * 60 * 1000, modelScoped: true },
+  // MiniMax plan quota is shared by every model of the key (and by the MiniMax
+  // sign-in on the same subscription). Locking only the failing model sent every
+  // other model to the exhausted account first, one failed call per model per
+  // cooldown. Lock the whole account, like GitHub's monthly limit.
+  { provider: "minimax", text: "token plan usage limit", cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS, accountWide: true },
+  { provider: "minimax-code-global", text: "token plan usage limit", cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS, accountWide: true },
   { text: "no credentials",           cooldownMs: COOLDOWN.long },
   { text: "request not allowed",      cooldownMs: COOLDOWN.short },
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
