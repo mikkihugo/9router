@@ -846,7 +846,12 @@ export function setCatalogSource(source) {
   if (typeof globalThis !== "undefined") globalThis.__9rCatalogSource = source;
 }
 
-function getCatalogSource() {
+/**
+ * The installed catalog reader, or null when none is.
+ * @returns {{ getModalities: (provider: string, model: string) => object|null,
+ *             getLimits: (provider: string, model: string) => object|null } | null} source
+ */
+export function getCatalogSource() {
   if (typeof globalThis === "undefined") return catalogSource;
   return globalThis.__9rCatalogSource || null;
 }

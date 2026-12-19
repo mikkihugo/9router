@@ -1,5 +1,9 @@
 # Unreleased (fork)
 
+## Fixes
+- **Models**: the synced models.dev catalog now carries context and output limits for every model a registered gateway lists upstream, not only the ones the static registry enumerates. The registry is a curated subset — opencode-go declares 45 of models.dev's 51, so `ocg/longcat-2.5` had no entry and fell through the hand-written tables to the 200000/64000 default floor against upstream's 1000000/262144. Limits stay scoped to local ids requests arrive with, a gateway outside the registry keeps filing under its own upstream id, and `build()` detaches the installed catalog while it resolves so a repeated run cannot drop its own deltas. Ported from upstream PR decolua/9router#5241 (`8cadb804`), keeping the fork's custom-gateway limits.
+- **Models**: `/v1/models` entries now publish OpenRouter's nested `top_provider` block with the same `context_length` / `max_completion_tokens` values, so OpenRouter-format clients (the opencode discovery provider) read the output limit instead of falling back to their own per-model table.
+
 ## Features
 - **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only the multi-agent family on Responses.
 

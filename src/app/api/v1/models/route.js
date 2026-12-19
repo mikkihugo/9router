@@ -73,6 +73,21 @@ function resolveSubscriptionMetadata(providerId, modelId, metadataById) {
   return { ...native, capabilities: { ...native.capabilities, contextWindow: native.maxContextWindow } };
 }
 
+// OpenRouter's discovery schema reads the token limits from a nested
+// `top_provider` object, not from the top-level snake_case fields those clients
+// also accept. Without it an OpenRouter-format client (the opencode discovery
+// provider) falls back to its own per-model table and sizes the conversation
+// wrong. The same values as `context_length` / `max_completion_tokens`, so the
+// two shapes cannot disagree; a field is omitted only when that limit is not
+// known, which leaves the client's own fallback in charge rather than inventing
+// a number.
+function tokenLimits(model) {
+  const topProvider = {};
+  if (Number.isFinite(model.context_length)) topProvider.context_length = model.context_length;
+  if (Number.isFinite(model.max_completion_tokens)) topProvider.max_completion_tokens = model.max_completion_tokens;
+  return topProvider;
+}
+
 function comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByAlias) {
   const slash = seat.indexOf("/");
   if (slash <= 0) return null;
@@ -587,6 +602,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       if (contextWindows) entry.context_windows = contextWindows;
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
+      entry.top_provider = tokenLimits(entry);
       if (comboCaps) entry.capabilities = { ...comboCaps, contextWindow, maxOutput };
     }
     models.push(entry);
@@ -830,6 +846,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           }
           if (Number.isFinite(contextWindow)) model.context_length = contextWindow;
           if (Number.isFinite(maxOutput)) model.max_completion_tokens = maxOutput;
+          model.top_provider = tokenLimits(model);
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
