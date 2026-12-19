@@ -12,6 +12,7 @@ import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveXaiModels, mergeCuratedXaiModels } from "open-sse/services/xaiModels.js";
+import { resolveKimiModels, mergeCuratedKimiModels } from "open-sse/services/kimiModels.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
@@ -418,6 +419,39 @@ const PROVIDER_MODELS_CONFIG = {
       return {
         models: getStaticProviderModels("xai"),
         warning: result.warning || "xAI returned no live models; using static catalog.",
+      };
+    },
+  },
+  // Kimi Code serves its catalog from GET https://api.kimi.com/coding/v1/models
+  // with Bearer auth (services/kimiModels.js). The live rows carry the context
+  // window, the input modalities and the thinking efforts of each model; the
+  // curated entries fill the platform lineup the Code catalog does not
+  // describe and are the fallback when the fetch fails.
+  kimi: {
+    customResolver: async (connection) => {
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      const result = await resolveKimiModels({
+        accessToken: connection.accessToken,
+        apiKey: connection.apiKey,
+        providerSpecificData: connection.providerSpecificData || {},
+      }, {
+        log: console,
+        // The dashboard asks on demand and must see the current catalog.
+        forceRefresh: true,
+        proxyOptions: {
+          connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+          connectionProxyUrl: proxy.connectionProxyUrl || "",
+          connectionNoProxy: proxy.connectionNoProxy || "",
+          vercelRelayUrl: proxy.vercelRelayUrl || "",
+          strictProxy: proxy.strictProxy === true,
+        },
+      });
+      if (result?.models?.length) {
+        return { models: mergeCuratedKimiModels(result.models, getStaticProviderModels("kimi")) };
+      }
+      return {
+        models: getStaticProviderModels("kimi"),
+        warning: result?.warning || "Kimi returned no live models; using static catalog.",
       };
     },
   },
