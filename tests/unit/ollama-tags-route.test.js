@@ -56,10 +56,10 @@ describe("GET /api/tags", () => {
     expect(buildModelsList).not.toHaveBeenCalled();
   });
 
-  it("emits only name, model, modified_at and digest per entry", async () => {
+  it("emits only name, model, modified_at, digest and details per entry", async () => {
     const body = await (await GET(tagsRequest())).json();
 
-    expect(Object.keys(body.models[0]).sort()).toEqual(["digest", "model", "modified_at", "name"]);
+    expect(Object.keys(body.models[0]).sort()).toEqual(["details", "digest", "model", "modified_at", "name"]);
   });
 
   it("answers 500 with CORS headers when the model list cannot be built", async () => {
@@ -71,6 +71,13 @@ describe("GET /api/tags", () => {
     expect(response.status).toBe(500);
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
     expect((await response.json()).error).toBe("catalog down");
+  });
+
+  it("answers 500 with an error string when the failure has no message", async () => {
+    vi.mocked(buildModelsList).mockRejectedValue({});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(await (await GET(tagsRequest())).json()).toEqual({ error: "internal error" });
   });
 
   it("answers the CORS preflight without a body", async () => {

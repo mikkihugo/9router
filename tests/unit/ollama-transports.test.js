@@ -158,8 +158,10 @@ it("routes picker thinking overrides through an allowlisted Cloud account", asyn
   expect(executeMock.mock.calls.map(([call]) => call.credentials.connectionId)).toEqual(["allowed", "allowed"]);
   expect(executeMock.mock.calls[0][0].model).toBe("gemma4:31b(high)");
   expect(executeMock.mock.calls[0][0].body.model).toBe("gemma4:31b");
+  // Native /api/chat reads only think; gpt-oss takes the level.
   expect(executeMock.mock.calls[1][0].body).toMatchObject({
     model: "gpt-oss:120b",
-    reasoning_effort: "high",
+    think: "high",
   });
+  expect(executeMock.mock.calls[1][0].body.reasoning_effort).toBeUndefined();
 });

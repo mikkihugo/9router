@@ -97,6 +97,29 @@ describe("dashboard guard public LLM API access", () => {
     expect(mocks.validateApiKey).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "/api/chat", "/api/generate", "/api/embed", "/api/embeddings", "/api/ps",
+    "/api/create", "/api/copy", "/api/delete", "/api/pull", "/api/push", "/api/blobs/sha256:abc",
+  ])("treats the Ollama server route %s like /v1", async (pathname) => {
+    const remote = await proxy(request(pathname, { host: "router.example.com" }));
+
+    expect(remote.status).toBe(401);
+    expect(remote.body.error).toBe("API key required for remote API access");
+  });
+
+  it("allows loopback Ollama show without API key", async () => {
+    const response = await proxy(localRequest("/api/show", { host: "localhost:20128" }));
+
+    expect(response).toBe(mocks.nextResponse);
+    expect(mocks.validateApiKey).not.toHaveBeenCalled();
+  });
+
+  it("rejects remote Ollama show without API key", async () => {
+    const response = await proxy(request("/api/show", { host: "router.example.com" }));
+
+    expect(response.status).toBe(401);
+  });
+
   it("rejects remote Ollama tags without API key", async () => {
     const response = await proxy(request("/api/tags", { host: "router.example.com" }));
 
