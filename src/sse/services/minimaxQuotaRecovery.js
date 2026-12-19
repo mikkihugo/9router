@@ -29,6 +29,7 @@ const EXHAUSTED_PERCENT = 100;
 // quota read per connection every 5 min instead of adding one GET per request.
 const PROBE_TTL_MS = 300_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const PROXY_CONFIG_ERROR_SOURCE = "error";
 const probeTimes = new Map();
 
 function parsePercent(value) {
@@ -56,8 +57,12 @@ export function isMinimaxQuotaAvailable(payload) {
   return intervalUsed === null || intervalUsed < EXHAUSTED_PERCENT;
 }
 
+// proxyPoolId must reach proxyAwareFetch: with strictProxy it is how the fetch
+// knows a proxy was intended and refuses to go direct when the pool resolves to
+// nothing (an inactive or empty pool, #4333).
 function buildProxyOptions(config) {
   return {
+    proxyPoolId: config.proxyPoolId || undefined,
     connectionProxyEnabled: config.connectionProxyEnabled === true,
     connectionProxyUrl: config.connectionProxyUrl || "",
     connectionNoProxy: config.connectionNoProxy || "",
@@ -94,6 +99,11 @@ async function clearLockIfUnchanged(connection) {
 async function probeConnection(connection) {
   try {
     const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+    // The proxy settings could not be read: probing anyway could bypass a required proxy.
+    if (proxyConfig?.source === PROXY_CONFIG_ERROR_SOURCE) {
+      log.warn("AUTH", `minimax | quota probe skipped for ${connection.id?.slice(0, 8)}: proxy settings unreadable`);
+      return false;
+    }
     const response = await proxyAwareFetch(QUOTA_URL, {
       headers: { Authorization: `Bearer ${connection.apiKey}` },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
