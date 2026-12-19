@@ -66,25 +66,22 @@ describe("LongCat provider", () => {
   });
 
   it("seeds the LongCat model ids in the published model list", () => {
-    const expectedIds = ["LongCat-2.5", "LongCat-2.6-Flash-Preview", "LongCat-2.0"];
+    const expectedIds = ["LongCat-2.5", "LongCat-2.6-Flash-Preview"];
     expect((PROVIDER_MODELS.longcat || []).map((model) => model.id)).toEqual(expectedIds);
     expect(getModelsByProviderId("longcat").map((model) => model.id)).toEqual(expectedIds);
+    expect(entry.passthroughModels).toBe(true);
   });
 
-  it("publishes verified context, output and vision limits for LongCat 2.5 and 2.6 Flash Preview", () => {
+  it("publishes verified context, output, vision and video limits for LongCat 2.5 and 2.6 Flash Preview", () => {
     for (const model of ["LongCat-2.5", "LongCat-2.6-Flash-Preview"]) {
       expect(getCapabilitiesForModel("longcat", model)).toMatchObject({
         vision: true,
+        videoInput: true,
         reasoning: true,
         contextWindow: 1048576,
         maxOutput: 262144,
       });
     }
-    expect(getCapabilitiesForModel("longcat", "LongCat-2.0")).toMatchObject({
-      reasoning: true,
-      contextWindow: 1000000,
-      maxOutput: 131072,
-    });
   });
 
   it("sends thinking.type on OpenAI chat without unsupported reasoning_effort", () => {
