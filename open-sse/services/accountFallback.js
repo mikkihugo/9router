@@ -18,7 +18,7 @@ export function getQuotaCooldown(backoffLevel = 0) {
  * @param {number} status - HTTP status code
  * @param {string} errorText - Error message text
  * @param {number} backoffLevel - Current backoff level for exponential backoff
- * @returns {{ shouldFallback: boolean, cooldownMs: number, newBackoffLevel?: number, requestScoped?: boolean }}
+ * @returns {{ shouldFallback: boolean, cooldownMs: number, newBackoffLevel?: number, requestScoped?: boolean, accountWide?: boolean }}
  *
  * `shouldFallback` answers "is the CREDENTIAL at fault?" (account rotation).
  * `requestScoped` answers "is the REQUEST itself what this member rejected?"
@@ -43,6 +43,7 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
         shouldFallback: true,
         cooldownMs: rule.cooldownMs,
         modelScoped: Boolean(rule.modelScoped),
+        accountWide: Boolean(rule.accountWide),
       };
     }
 
