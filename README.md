@@ -486,7 +486,7 @@ Default URLs:
       </td>
     </tr>
   </table>
-  <p><i>...and 20+ more providers including Nebius, Chutes, Hyperbolic, and custom OpenAI/Anthropic compatible endpoints</i></p>
+  <p><i>...and 20+ more providers including <a href="https://longcat.ai/platform/docs/">LongCat</a> (<code>longcat/LongCat-2.5</code>, <code>longcat/LongCat-2.6-Flash-Preview</code>), Nebius, Chutes, Hyperbolic, and custom OpenAI/Anthropic compatible endpoints</i></p>
 </div>
 
 ### 🏠 Self-hosted Providers
