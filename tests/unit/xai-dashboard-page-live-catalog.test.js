@@ -86,8 +86,11 @@ describe("dashboard provider page live catalog", () => {
     const effect = page.slice(page.indexOf("usesLiveModelCatalog(providerId)) return;"));
     const clearAt = effect.indexOf('if (providerId === "ollama" || providerId === "xai") setLiveModels([]);');
     const loadAt = effect.indexOf("loadLiveCatalog({ providerId, connectionId: connection.id })");
+    const warningAt = effect.indexOf("if (surfacesWarning) setLiveModelsError(null);", clearAt);
     expect(clearAt).toBeGreaterThan(-1);
     expect(clearAt).toBeLessThan(loadAt);
+    expect(warningAt).toBeGreaterThan(-1);
+    expect(warningAt).toBeLessThan(loadAt);
     expect(effect).toContain("if (!connection?.id) {\n      setLiveModels([]);");
   });
 
