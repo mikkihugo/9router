@@ -3,42 +3,25 @@ import { describe, expect, it, vi } from "vitest";
 import { PROVIDERS } from "../../open-sse/config/providers.js";
 import { getProviderModels } from "../../open-sse/config/providerModels.js";
 import { DefaultExecutor } from "../../open-sse/executors/default.js";
-import { resolveTransport } from "../../open-sse/services/provider.js";
 
 const MODEL = getProviderModels("ollama")[0].id;
 
-describe("Ollama Cloud multi-endpoint transports", () => {
-  it("declares chat and responses transports on the OpenAI-compatible host", () => {
-    const byFormat = new Map(PROVIDERS.ollama.transports.map((t) => [t.format, t]));
-    expect(byFormat.get("openai").baseUrl).toBe("https://ollama.com/v1/chat/completions");
-    expect(byFormat.get("openai-responses").baseUrl).toBe("https://ollama.com/v1/responses");
-    expect(resolveTransport("ollama", "openai").format).toBe("openai");
-    expect(resolveTransport("ollama", "openai-responses").format).toBe("openai-responses");
-  });
 
-  it("defaults cloud to Responses while retaining local Ollama", () => {
-    expect(PROVIDERS.ollama.baseUrl).toBe("https://ollama.com/v1/responses");
-    expect(PROVIDERS.ollama.format).toBe("openai-responses");
+describe("Ollama Cloud native default", () => {
+  it("talks to the native chat endpoint like upstream, keeping local Ollama native too", () => {
+    expect(PROVIDERS.ollama.baseUrl).toBe("https://ollama.com/api/chat");
+    expect(PROVIDERS.ollama.format).toBe("ollama");
     expect(PROVIDERS["ollama-local"].format).toBe("ollama");
   });
 
-  it("builds both endpoints with bearer auth", () => {
+  it("builds the native endpoint with bearer auth", () => {
     const executor = new DefaultExecutor("ollama");
-    for (const format of ["openai", "openai-responses"]) {
-      const runtimeTransport = resolveTransport("ollama", format);
-      const url = executor.buildUrl(MODEL, false, 0, { runtimeTransport });
-      const headers = executor.buildHeaders(
-        { apiKey: "ollama-test-key", runtimeTransport, providerSpecificData: {} },
-        false,
-        url,
-        MODEL,
-      );
-      expect(url).toBe(runtimeTransport.baseUrl);
-      expect(headers.Authorization).toBe("Bearer ollama-test-key");
-    }
+    const url = executor.buildUrl(MODEL, true, 0, { apiKey: "ollama-test-key" });
+    const headers = executor.buildHeaders({ apiKey: "ollama-test-key", providerSpecificData: {} }, true, url, MODEL);
+    expect(url).toBe("https://ollama.com/api/chat");
+    expect(headers.Authorization).toBe("Bearer ollama-test-key");
   });
 });
-
 const { executeMock } = vi.hoisted(() => ({ executeMock: vi.fn() }));
 vi.mock("../../open-sse/executors/index.js", () => ({ getExecutor: () => ({ noAuth: true, execute: executeMock }) }));
 vi.mock("../../open-sse/utils/requestLogger.js", () => ({ createRequestLogger: async () => ({ logClientRawRequest: vi.fn(), logRawRequest: vi.fn(), logTargetRequest: vi.fn(), logProviderResponse: vi.fn(), logConvertedResponse: vi.fn(), logError: vi.fn() }) }));
@@ -58,14 +41,21 @@ vi.mock("@/lib/network/connectionProxy", () => ({
 
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 
+
+
 describe("Ollama Cloud request routing", () => {
+  it("declares no extra transports, so every client format reaches the native endpoint", () => {
+    expect(PROVIDERS.ollama.transports).toBeUndefined();
+  });
+
   it.each([
-    ["generic", undefined, "openai", "https://ollama.com/v1/responses"],
-    ["explicit chat", "/v1/chat/completions", "openai", "https://ollama.com/v1/chat/completions"],
-    ["explicit responses", "/v1/responses", "openai-responses", "https://ollama.com/v1/responses"],
-    ["generic Claude", undefined, "claude", "https://ollama.com/v1/responses"],
-    ["explicit Claude", "/v1/messages", "claude", "https://ollama.com/v1/messages"],
-  ])("routes %s to the correct endpoint while streaming", async (_label, endpoint, sourceFormat, expectedUrl) => {
+    ["generic OpenAI", undefined, "openai"],
+    ["explicit chat", "/v1/chat/completions", "openai"],
+    ["explicit responses", "/v1/responses", "openai-responses"],
+    ["generic Claude", undefined, "claude"],
+    ["explicit Claude", "/v1/messages", "claude"],
+  ])("routes %s to the native endpoint while streaming", async (_label, endpoint, sourceFormat) => {
+    const expectedUrl = "https://ollama.com/api/chat";
     executeMock.mockReset();
     executeMock.mockResolvedValueOnce({ response: new Response('data: [DONE]\n\n', { status: 200, headers: { "content-type": "text/event-stream" } }), url: expectedUrl, headers: {}, transformedBody: null });
     const credentials = { apiKey: "ollama-test-key", providerSpecificData: {} };
@@ -79,10 +69,8 @@ describe("Ollama Cloud request routing", () => {
     expect(call.stream).toBe(true);
     const headers = executor.buildHeaders(call.credentials, true, expectedUrl, MODEL);
     expect(headers.Authorization).toBe("Bearer ollama-test-key");
-    if (endpoint === "/v1/messages") expect(headers["anthropic-version"]).toBe("2023-06-01");
   });
 });
-
 
 describe("Ollama Cloud model identifiers", () => {
   it.each([
@@ -99,21 +87,6 @@ describe("Ollama Cloud model identifiers", () => {
 });
 
 
-it("preserves text and tool call deltas on explicit chat streaming", async () => {
-  executeMock.mockReset();
-  const chunks = [
-    { id: "chatcmpl-test", object: "chat.completion.chunk", model: MODEL, choices: [{ index: 0, delta: { content: "hello" }, finish_reason: null }] },
-    { id: "chatcmpl-test", object: "chat.completion.chunk", model: MODEL, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }] }, finish_reason: null }] },
-    { id: "chatcmpl-test", object: "chat.completion.chunk", model: MODEL, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
-  ];
-  const sse = chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n";
-  executeMock.mockResolvedValueOnce({ response: new Response(sse, { headers: { "content-type": "text/event-stream" } }), url: "https://ollama.com/v1/chat/completions", headers: {}, transformedBody: null });
-  const result = await handleChatCore({ body: { model: `ollama/${MODEL}`, messages: [{ role: "user", content: "hi" }], stream: true }, modelInfo: { provider: "ollama", model: MODEL }, credentials: { apiKey: "ollama-test-key", providerSpecificData: {} }, clientRawRequest: { endpoint: "/v1/chat/completions" }, sourceFormatOverride: "openai", connectionId: "ollama-test", log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
-  const streamed = await result.response.text();
-  expect(streamed).toContain("hello");
-  expect(streamed).toContain("lookup");
-  expect(streamed).toContain("call_1");
-});
 
 
 it("uses live Cloud models and normalizes saved allow and deny lists", async () => {
@@ -185,8 +158,10 @@ it("routes picker thinking overrides through an allowlisted Cloud account", asyn
   expect(executeMock.mock.calls.map(([call]) => call.credentials.connectionId)).toEqual(["allowed", "allowed"]);
   expect(executeMock.mock.calls[0][0].model).toBe("gemma4:31b(high)");
   expect(executeMock.mock.calls[0][0].body.model).toBe("gemma4:31b");
+  // Native /api/chat reads only think; gpt-oss takes the level.
   expect(executeMock.mock.calls[1][0].body).toMatchObject({
     model: "gpt-oss:120b",
-    reasoning_effort: "high",
+    think: "high",
   });
+  expect(executeMock.mock.calls[1][0].body.reasoning_effort).toBeUndefined();
 });
