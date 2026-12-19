@@ -72,6 +72,29 @@ describe("resolveMuseModels", () => {
     expect(warning).toMatch(/missing/);
   });
 
+  it("test_resolve_when_listing_failed_does_not_fetch_again_within_cooldown", async () => {
+    const fetchFn = vi.fn(async () => new Response(null, { status: 503 }));
+    await resolveMuseModels({ accessToken: "tok" }, { fetchFn });
+    await resolveMuseModels({ accessToken: "tok" }, { fetchFn });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("test_resolve_when_caller_aborted_fetches_again_next_time", async () => {
+    const controller = new AbortController();
+    const fetchFn = vi.fn(async () => { controller.abort(); throw new DOMException("aborted", "AbortError"); });
+    const retryFetch = okFetch();
+    await resolveMuseModels({ accessToken: "tok" }, { fetchFn, signal: controller.signal });
+    await resolveMuseModels({ accessToken: "tok" }, { fetchFn: retryFetch });
+    expect(retryFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("test_resolve_when_force_refresh_after_failure_fetches_again", async () => {
+    const fetchFn = vi.fn(async () => new Response(null, { status: 503 }));
+    await resolveMuseModels({ accessToken: "tok" }, { fetchFn });
+    await resolveMuseModels({ accessToken: "tok" }, { fetchFn, forceRefresh: true });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
   it("test_resolve_when_called_twice_serves_the_second_from_cache", async () => {
     const fetchFn = okFetch();
     await resolveMuseModels({ accessToken: "tok" }, { fetchFn });
