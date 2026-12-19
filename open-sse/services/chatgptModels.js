@@ -39,11 +39,20 @@ export const MAX_CACHED_ACCOUNTS = 32;
 
 const catalogCache = new Map();
 
+// A failed discovery is remembered briefly so a down upstream does not make
+// every listing wait out the full deadline, and concurrent listings share one
+// request.
+export const FAILURE_COOLDOWN_MS = 30 * 1000;
+const failureCache = new Map();
+const inFlightDiscoveries = new Map();
+
 // Hashed so the credential is not held as a map key.
 const cacheKey = (token) => createHash("sha256").update(`chatgpt:${token}`).digest("hex");
 
 export function clearChatgptModelCache() {
   catalogCache.clear();
+  failureCache.clear();
+  inFlightDiscoveries.clear();
 }
 
 // Expired entries go on every resolution, not only after a successful fetch:
@@ -52,6 +61,9 @@ export function clearChatgptModelCache() {
 function pruneExpiredCatalogs(now = Date.now()) {
   for (const [key, entry] of catalogCache) {
     if (entry.expiresAt <= now) catalogCache.delete(key);
+  }
+  for (const [key, entry] of failureCache) {
+    if (entry.until <= now) failureCache.delete(key);
   }
 }
 
@@ -153,8 +165,13 @@ export async function resolveChatgptModels(credentials, options = {}) {
   const cached = forceRefresh ? null : catalogCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return { models: cached.models };
 
+  const failed = forceRefresh ? null : failureCache.get(key);
+  if (failed && failed.until > Date.now()) return { models: [], warning: failed.warning };
+  const shared = inFlightDiscoveries.get(key);
+  if (shared) return shared;
+
   const deadline = AbortSignal.timeout(timeoutMs);
-  try {
+  const discovery = (async () => { try {
     const response = await fetchFn(
       CHATGPT_MODELS_URL,
       {
@@ -173,5 +190,11 @@ export async function resolveChatgptModels(credentials, options = {}) {
     return { models: published };
   } catch (error) {
     return { models: [], warning: `ChatGPT model discovery failed: ${describeFailure(error)}` };
-  }
+  } })().then((result) => {
+    if (result.models.length) failureCache.delete(key);
+    else failureCache.set(key, { until: Date.now() + FAILURE_COOLDOWN_MS, warning: result.warning });
+    return result;
+  }).finally(() => inFlightDiscoveries.delete(key));
+  inFlightDiscoveries.set(key, discovery);
+  return discovery;
 }

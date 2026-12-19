@@ -174,6 +174,34 @@ describe("resolveChatgptModels", () => {
   });
 });
 
+describe("resolveChatgptModels failure cooldown", () => {
+  const failing = () => vi.fn(async () => new Response("{}", { status: 500 }));
+
+  it("test_failed_listing_when_repeated_within_the_cooldown_does_not_fetch_again", async () => {
+    const fetchFn = failing();
+    await resolveChatgptModels({ accessToken: "tok" }, { fetchFn });
+    const second = await resolveChatgptModels({ accessToken: "tok" }, { fetchFn });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(second.warning).toContain("500");
+  });
+
+  it("test_failed_listing_when_a_refresh_is_forced_fetches_again", async () => {
+    const fetchFn = failing();
+    await resolveChatgptModels({ accessToken: "tok" }, { fetchFn });
+    await resolveChatgptModels({ accessToken: "tok" }, { fetchFn, forceRefresh: true });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("test_listings_when_concurrent_share_one_upstream_request", async () => {
+    const fetchFn = failing();
+    await Promise.all([
+      resolveChatgptModels({ accessToken: "tok" }, { fetchFn }),
+      resolveChatgptModels({ accessToken: "tok" }, { fetchFn }),
+    ]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("GET /v1/models", () => {
   it("test_listing_when_the_account_has_a_roster_publishes_it_instead_of_the_curated_list", async () => {
     const ids = (await buildModelsList(["llm"])).map((model) => model.id);
