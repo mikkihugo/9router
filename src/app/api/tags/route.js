@@ -23,6 +23,6 @@ export async function GET(request) {
     return Response.json(toOllamaTags(listed.models), { headers: CORS_HEADERS });
   } catch (error) {
     console.log("Error building Ollama tags:", error);
-    return Response.json({ error: error.message }, { status: 500, headers: CORS_HEADERS });
+    return Response.json({ error: error?.message || "internal error" }, { status: 500, headers: CORS_HEADERS });
   }
 }

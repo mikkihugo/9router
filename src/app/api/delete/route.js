@@ -8,5 +8,5 @@ export async function DELETE() {
 }
 
 export async function POST() {
-  return ollamaUnsupported("DELETE /api/delete");
+  return ollamaUnsupported("POST /api/delete");
 }

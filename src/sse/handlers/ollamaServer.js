@@ -39,6 +39,7 @@ export { ollamaError, toOllamaErrorResponse };
 /** keep_alive 0, "0" or a zero duration ("0s", "0m") means unload, as in Ollama. */
 const ZERO_DURATION = /^0+(\.0+)?(ns|us|µs|ms|s|m|h)?$/;
 const INTERNAL_ERROR_STATUS = 500;
+const BODY_DESCRIBING_HEADER_NAMES = ["content-length", "content-encoding", "transfer-encoding"];
 const NOT_FOUND_STATUS = 404;
 let translatorsReady = false;
 
@@ -46,6 +47,16 @@ async function ensureTranslators() {
   if (translatorsReady) return;
   await initTranslators();
   translatorsReady = true;
+}
+
+/**
+ * A management route's 501 for HEAD: same status and headers, no body (HEAD has none).
+ * @param {string} operation route name for the message
+ * @returns {Promise<Response>} 501 without a body
+ */
+export async function ollamaUnsupportedHead(operation) {
+  const unsupported = ollamaUnsupported(operation);
+  return new Response(null, { status: unsupported.status, headers: unsupported.headers });
 }
 
 export function ollamaPreflight() {
@@ -72,7 +83,8 @@ async function readJsonBody(request) {
 // Keep the caller's credentials and routing headers, replace the body.
 function forwardAsJson(request, payload) {
   const headers = new Headers(request.headers);
-  headers.delete("content-length");
+  // The new body is plain JSON: drop the headers that described the original one.
+  for (const name of BODY_DESCRIBING_HEADER_NAMES) headers.delete(name);
   headers.set("content-type", "application/json");
   return new Request(request.url, { method: "POST", headers, body: JSON.stringify(payload) });
 }
