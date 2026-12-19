@@ -389,7 +389,10 @@ const PROVIDER_MODELS_CONFIG = {
   xai: {
     customResolver: async (connection) => {
       const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
-      const result = await resolveXaiModels({
+      // A failed proxy resolution must not fall through to a direct request.
+      const result = proxy.source === "error"
+        ? { models: [], warning: "xAI model discovery skipped: the connection proxy could not be resolved." }
+        : await resolveXaiModels({
         accessToken: connection.accessToken,
         apiKey: connection.apiKey,
         refreshToken: connection.refreshToken,
@@ -404,6 +407,10 @@ const PROVIDER_MODELS_CONFIG = {
           connectionNoProxy: proxy.connectionNoProxy || "",
           vercelRelayUrl: proxy.vercelRelayUrl || "",
           strictProxy: proxy.strictProxy === true,
+          // The pool the connection names marks a proxy as intended: with a strict
+          // pool that resolved to nothing, proxyAwareFetch refuses instead of
+          // leaving over the direct address.
+          proxyPoolId: proxy.proxyPoolId || undefined,
         },
         onCredentialsRefreshed: async (refreshed) => {
           await updateProviderCredentials(connection.id, {
