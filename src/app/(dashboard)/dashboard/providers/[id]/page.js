@@ -199,6 +199,7 @@ export default function ProviderDetailPage() {
     providerId === "xai" ? "xAI API Key"
     : providerId === "kimi" ? "Kimi API Key"
     : (providerId === "qoder" || providerId === "qoder-cn") ? "PAT"
+    : providerId === "muse" ? "API Key or Muse CLI"
     : "API Key";
   // Resolve suffix "(level)" for a model when a thinking level is picked and the model supports it.
   const resolveThinkingSuffix = (modelId) => {

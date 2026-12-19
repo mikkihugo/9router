@@ -100,7 +100,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // /chat/completions), so without this guard a claude-format request would wrongly
   // route kimi to /messages.
   const modelSupportedFormats = discoveredFormats ? [...discoveredFormats] : getModelSupportedFormats(alias, model);
-  const matchingTransport = resolveTransport(provider, sourceFormat);
+  const matchingTransport = resolveTransport(provider, sourceFormat, credentials);
   const clientPathSuffix = matchingTransport?.clientPathSuffix;
   const runtimeTransport = clientPathSuffix && !clientRawRequest?.endpoint?.endsWith(clientPathSuffix)
     ? null
@@ -115,7 +115,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Spark: supportedFormats ["openai-responses"]) requested by an OpenAI client is
   // translated to the Responses body (`input`) yet POSTed to the default Chat
   // Completions URL, and upstream rejects it: "unknown parameter `input`".
-  const modelTargetTransport = modelTargetFormat ? resolveTransport(provider, modelTargetFormat) : null;
+  const modelTargetTransport = modelTargetFormat ? resolveTransport(provider, modelTargetFormat, credentials) : null;
   const useTransport = (!modelSupportedFormats || modelSupportedFormats.includes(sourceFormat))
     ? runtimeTransport
     : modelTargetTransport;

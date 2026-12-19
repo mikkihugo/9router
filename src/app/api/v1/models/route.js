@@ -34,6 +34,8 @@ import {
   resolveKeyedOpenAiModels,
 } from "open-sse/services/keyedOpenAiModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { isMuseCliConnection } from "open-sse/services/museCli.js";
+import { resolveMuseCliModels } from "open-sse/services/museCliModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
@@ -317,6 +319,13 @@ const LIVE_MODEL_RESOLVERS = {
     const result = await resolveCommandCodeModels();
     if (!result?.models?.length) return null;
     return { models: result.models.map(({ id, name }) => ({ id, name })) };
+  },
+  // `muse` connections using the local Muse Code CLI list models over MSP; HTTP
+  // connections keep the static registry catalog here (null = no live override).
+  muse: async (conn) => {
+    if (!isMuseCliConnection(conn)) return null;
+    const models = await resolveMuseCliModels();
+    return models.length ? { models } : null;
   },
 };
 
