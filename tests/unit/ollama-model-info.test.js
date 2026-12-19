@@ -40,6 +40,24 @@ describe("toOllamaShow", () => {
   it("uses empty strings for the fields a gateway cannot know", () => {
     expect(toOllamaDetails(ENTRY)).toMatchObject({ parameter_size: "", quantization_level: "", format: "" });
   });
+
+  it("declares the fields Ollama's OpenAPI ShowResponse lists", () => {
+    expect(toOllamaShow(ENTRY)).toMatchObject({
+      renderer: "",
+      parser: "",
+      template_source: "none",
+      license: "",
+      licenses: [],
+      modified_at: "",
+      parameters: "",
+      template: "",
+      modelfile: "",
+    });
+  });
+
+  it("reports modified_at as ISO 8601 when the list entry has a created time", () => {
+    expect(toOllamaShow({ id: "a/b", created: 1_700_000_000 }).modified_at).toBe("2023-11-14T22:13:20.000Z");
+  });
 });
 
 describe("findModelEntry", () => {

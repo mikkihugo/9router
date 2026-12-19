@@ -29,6 +29,12 @@ export function toOllamaDetails(entry) {
   };
 }
 
+function toIsoOrEmpty(createdSeconds) {
+  if (!Number.isFinite(createdSeconds)) return "";
+  const date = new Date(createdSeconds * 1000);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+}
+
 function contextLengthOf(entry) {
   const candidates = [entry.context_length, entry.capabilities?.contextWindow, entry.max_context_length];
   return candidates.find((value) => Number.isFinite(value) && value > 0);
@@ -58,6 +64,8 @@ export function findModelEntry(models, requestedName) {
 
 // Ollama /api/show: context length is read by clients from model_info under
 // "<architecture>.context_length".
+// The other fields follow Ollama's OpenAPI ShowResponse. A gateway cannot know
+// renderer, parser, template_source or licenses, so they are empty, never invented.
 export function toOllamaShow(entry) {
   const details = toOllamaDetails(entry);
   const modelInfo = { "general.architecture": details.family };
@@ -67,6 +75,12 @@ export function toOllamaShow(entry) {
     modelfile: "",
     parameters: "",
     template: "",
+    renderer: "",
+    parser: "",
+    template_source: "none",
+    license: "",
+    licenses: [],
+    modified_at: toIsoOrEmpty(entry.created),
     details,
     model_info: modelInfo,
     capabilities: capabilityNamesOf(entry),
