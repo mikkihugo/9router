@@ -4,6 +4,7 @@ import {
   loadSpecText,
   parseYaml,
   validateAgainstSpec,
+  validateValue,
 } from "./helpers/ollamaOpenApi.js";
 
 const mocks = vi.hoisted(() => ({
@@ -125,6 +126,29 @@ describe("9router's Ollama responses match Ollama's published OpenAPI schemas", 
     const line = { model: "m", created_at: "", message: { role: "assistant", content: "" }, done: true };
 
     expect(validateAgainstSpec(SPEC, "post", "/api/chat", line)).toEqual(['$.created_at: "" is not a date-time']);
+  });
+
+  it("parses a list that follows a blank or comment line as a list", () => {
+    expect(parseYaml("a:\n  # c\n\n  - x\n")).toEqual({ a: ["x"] });
+  });
+
+  it("keeps a quoted comma inside one flow-list item", () => {
+    expect(parseYaml('a: ["x, y", z]\n')).toEqual({ a: ["x, y", "z"] });
+  });
+
+  it("reads a block scalar as text, not as keys", () => {
+    expect(parseYaml("a:\n  description: |\n    b: c\n  type: string\n")).toEqual({ a: { description: "b: c", type: "string" } });
+  });
+
+  it("enforces minimum, minItems and oneOf exactly-one", () => {
+    expect(validateValue(SPEC, { type: "integer", minimum: 5 }, 1)).not.toEqual([]);
+    expect(validateValue(SPEC, { type: "array", minItems: 1 }, [])).not.toEqual([]);
+    expect(validateValue(SPEC, { oneOf: [{ type: "number" }, { type: "integer" }] }, 3)).not.toEqual([]);
+  });
+
+  it("accepts only RFC 3339 date-times", () => {
+    expect(validateValue(SPEC, { type: "string", format: "date-time" }, "11/14/2023")).not.toEqual([]);
+    expect(validateValue(SPEC, { type: "string", format: "date-time" }, "2025-08-14T15:49:43.634137516-07:00")).toEqual([]);
   });
 
   it("parses the spec's inline lists as lists", () => {

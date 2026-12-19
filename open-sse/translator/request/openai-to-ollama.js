@@ -4,6 +4,28 @@ import { parseDataUri } from "../concerns/image.js";
 import { safeParseJSON } from "../concerns/json.js";
 import { ROLE, OPENAI_BLOCK } from "../schema/index.js";
 
+/** OpenAI sampling fields Ollama reads from options under the same name. */
+const OPENAI_FIELD_TO_OLLAMA_OPTION = {
+  stop: "stop",
+  seed: "seed",
+  frequency_penalty: "frequency_penalty",
+  presence_penalty: "presence_penalty",
+};
+
+/**
+ * OpenAI response_format to Ollama's format: json_object is "json", json_schema is
+ * the schema itself. Ollama ignores response_format.
+ * @param {object|undefined} responseFormat OpenAI response_format
+ * @returns {string|object|undefined} Ollama format
+ */
+function ollamaFormatOf(responseFormat) {
+  if (responseFormat?.type === "json_object") return "json";
+  if (responseFormat?.type === "json_schema" && responseFormat.json_schema?.schema) {
+    return responseFormat.json_schema.schema;
+  }
+  return undefined;
+}
+
 /**
  * Convert OpenAI request to Ollama format
  *
@@ -42,6 +64,17 @@ export function openaiToOllamaRequest(model, body, stream) {
     result.options = result.options || {};
     result.options.top_p = body.top_p;
   }
+
+  // stop, seed and the penalties: Ollama reads them from options, not the top level.
+  for (const [openAiField, ollamaOption] of Object.entries(OPENAI_FIELD_TO_OLLAMA_OPTION)) {
+    if (body[openAiField] === undefined || body[openAiField] === null) continue;
+    result.options = result.options || {};
+    result.options[ollamaOption] = body[openAiField];
+  }
+
+  // Structured output (Ollama: format)
+  const format = ollamaFormatOf(body.response_format);
+  if (format !== undefined) result.format = format;
 
   // Tools (Ollama supports tools in OpenAI format)
   if (body.tools && Array.isArray(body.tools)) {

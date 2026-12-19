@@ -96,10 +96,20 @@ describe("POST /api/chat", () => {
     expect(response.status).toBe(404);
   });
 
-  it("returns the key's denial to a load request", async () => {
-    mocks.listModelsForOllamaClient.mockResolvedValue({ denied: new Response("limit", { status: 429 }) });
+  it("returns the key's denial to a load request in the Ollama error shape", async () => {
+    mocks.listModelsForOllamaClient.mockResolvedValue({
+      denied: Response.json({ type: "error", error: { message: "limit reached" } }, { status: 429 }),
+    });
 
-    expect((await handleOllamaChat(post({ model: "m", messages: [] }))).status).toBe(429);
+    const response = await handleOllamaChat(post({ model: "m", messages: [] }));
+
+    expect([response.status, await response.json()]).toEqual([429, { error: "limit reached" }]);
+  });
+
+  it.each(["0", "0s", "0m"])("unloads on keep_alive %s", async (keepAlive) => {
+    const body = await (await handleOllamaChat(post({ model: "m", messages: [], keep_alive: keepAlive }))).json();
+
+    expect(body.done_reason).toBe("unload");
   });
 
   it("forwards the resolved model id for a name:latest", async () => {

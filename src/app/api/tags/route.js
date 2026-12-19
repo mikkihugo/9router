@@ -1,5 +1,6 @@
 import { toOllamaTags } from "open-sse/services/ollamaTags.js";
 import { listModelsForOllamaClient } from "@/sse/services/ollamaModelCatalog.js";
+import { toOllamaErrorResponse } from "@/sse/handlers/ollamaServer.js";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -18,7 +19,7 @@ export async function GET(request) {
   try {
     // An expired or over-limit key gets the denial, not the catalog.
     const listed = await listModelsForOllamaClient(request);
-    if (listed.denied) return listed.denied;
+    if (listed.denied) return toOllamaErrorResponse(listed.denied);
     return Response.json(toOllamaTags(listed.models), { headers: CORS_HEADERS });
   } catch (error) {
     console.log("Error building Ollama tags:", error);

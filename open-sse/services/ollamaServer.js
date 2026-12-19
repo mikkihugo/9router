@@ -396,12 +396,13 @@ function toStreamLine(model, kind, fields) {
  */
 function collectToolCallDeltas(pending, deltas) {
   for (const delta of deltas) {
-    // Without an index, a delta that names a function starts a call; one that only
-    // carries argument text continues the last call.
-    const startsCall = Boolean(delta.function?.name || delta.id) || pending.size === 0;
-    const index = delta.index ?? (startsCall ? pending.size : pending.size - 1);
-    const call = pending.get(index) ?? { name: "", arguments: "" };
-    if (delta.function?.name) call.name += delta.function.name;
+    // Without an index: a delta with the last call's id, or with neither id nor name,
+    // continues the last call; any other delta starts a new one.
+    const last = pending.get(pending.size - 1);
+    const continuesLast = last !== undefined && (delta.id ? delta.id === last.id : !delta.function?.name);
+    const index = delta.index ?? (continuesLast ? pending.size - 1 : pending.size);
+    const call = pending.get(index) ?? { id: delta.id, name: "", arguments: "" };
+    if (delta.function?.name && !(continuesLast && call.name === delta.function.name)) call.name += delta.function.name;
     if (delta.function?.arguments) call.arguments += delta.function.arguments;
     pending.set(index, call);
   }

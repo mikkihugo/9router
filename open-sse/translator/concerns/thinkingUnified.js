@@ -20,7 +20,12 @@ const FORMAT_TO_NATIVE = {
   antigravity: "gemini-budget",
   kiro: "kiro",
   commandcode: "commandcode",
+  ollama: "ollama",
 };
+
+// Ollama's /api/chat reads only `think`: a boolean, or a level for the gpt-oss family.
+const OLLAMA_THINK_LEVELS = ["low", "medium", "high"];
+const OLLAMA_LEVEL_THINK_MODEL = /(^|\/)gpt-oss/;
 
 // Strip a trailing thinking suffix "model(value)" → "model" (no-op when absent).
 export function stripThinkingSuffix(model) {
@@ -133,6 +138,8 @@ const isOpenAICompatibleNode = (provider) => String(provider || "").startsWith("
 
 function resolveFormat(targetFormat, model, provider) {
   if (targetFormat === "commandcode") return "commandcode";
+  // Ollama ignores every other thinking field, whatever the model's own format is.
+  if (targetFormat === "ollama") return "ollama";
   // A multi-endpoint provider can declare, per transports[] entry, the thinking shape that
   // endpoint accepts. It wins over the model's thinkingFormat, which describes the Chat wire:
   // strict /responses upstreams (Meta, OpenCode Go) reject Chat-shaped reasoning_effort /
@@ -264,6 +271,7 @@ function stripAll(body) {
   delete body.enable_thinking;
   delete body.thinking_budget;
   delete body.output_config;
+  delete body.think;
   if (body.generationConfig) delete body.generationConfig.thinkingConfig;
   if (body.request?.generationConfig) delete body.request.generationConfig.thinkingConfig;
   if (body.params && typeof body.params === "object") {
@@ -441,6 +449,14 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       if (none || eff.mode === "auto") break;
       const level = toLevel(eff);
       if (level) body.reasoning_effort = level;
+      break;
+    }
+    case "ollama": {
+      // think:false turns thinking off; gpt-oss takes a level, other models true.
+      if (none && canDisable) { body.think = false; break; }
+      const level = toLevel(eff);
+      const ollamaLevel = level === "minimal" ? "low" : ["xhigh", "max", "ultra"].includes(level) ? "high" : level;
+      body.think = OLLAMA_LEVEL_THINK_MODEL.test(model) && OLLAMA_THINK_LEVELS.includes(ollamaLevel) ? ollamaLevel : true;
       break;
     }
     case "kiro":
