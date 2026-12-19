@@ -527,9 +527,8 @@ export const PROVIDER_CAPABILITIES = {
   // Chat Completions toggles thinking via thinking:{type:"enabled"|"disabled"}
   // ("deepseek" shape; reasoning_effort is stripped in paramSupport.js).
   "longcat": {
-    "LongCat-2.5":               { vision: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1048576, maxOutput: 262144 },
-    "LongCat-2.6-Flash-Preview": { vision: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1048576, maxOutput: 262144 },
-    "LongCat-2.0":               { reasoning: true, thinkingFormat: "deepseek", contextWindow: 1000000, maxOutput: 131072 },
+    "LongCat-2.5":               { vision: true, videoInput: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1048576, maxOutput: 262144 },
+    "LongCat-2.6-Flash-Preview": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1048576, maxOutput: 262144 },
   },
 };
 

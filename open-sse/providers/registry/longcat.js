@@ -41,12 +41,11 @@ const longcat = {
       thinkingFormat: "claude-adaptive",
     },
   ],
-  // LongCat-2.0 was released 2026-06-30; current docs tables list 2.5 and
-  // 2.6-Flash-Preview, so passthroughModels also allows any newer live ids.
+  // Current docs list LongCat-2.5 and LongCat-2.6-Flash-Preview only;
+  // passthroughModels keeps legacy (e.g. LongCat-2.0) and newer live ids usable.
   models: [
     { id: "LongCat-2.5", name: "LongCat 2.5", supportedFormats: ["openai", "claude"] },
     { id: "LongCat-2.6-Flash-Preview", name: "LongCat 2.6 Flash Preview", supportedFormats: ["openai", "claude"] },
-    { id: "LongCat-2.0", name: "LongCat 2.0", supportedFormats: ["openai", "claude"] },
   ],
   passthroughModels: true,
 };
