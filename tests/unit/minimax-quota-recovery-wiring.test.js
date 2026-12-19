@@ -32,6 +32,9 @@ vi.mock("open-sse/utils/proxyFetch.js", () => ({
 }));
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
 
+// vi.resetModules() makes every test re-import auth.js and its graph; cold, that takes
+// over vitest’s 10 s hook default on a loaded machine.
+const AUTH_MODULE_IMPORT_TIMEOUT_MS = 60_000;
 const MODEL = "MiniMax-M3.1-Flash";
 const KEY = "mm_test_key";
 
@@ -63,7 +66,7 @@ describe("getProviderCredentials with a MiniMax plan-limit lock", () => {
     ]);
     // Importing auth.js replaces globalThis.fetch, so stub fetch only after it.
     ({ getProviderCredentials } = await import("../../src/sse/services/auth.js"));
-  });
+  }, AUTH_MODULE_IMPORT_TIMEOUT_MS);
 
   it("serves the account again once the quota endpoint shows capacity", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
