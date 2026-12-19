@@ -34,6 +34,14 @@ export default {
     validateUrl: "https://api.meta.ai/v1/models",
     modelsUrl: "https://api.meta.ai/v1/models",
     auth: { combined: true, header: "Authorization", scheme: "bearer", hooks: ["museHeaders"] },
+    quirks: {
+      // Meta's Responses API rejects a fixed set of reserved built-in tool names
+      // on Muse Code subscription keys with 403 client_attestation_denied.
+      // Alias only those names — MUSE_CODE_RESERVED_TOOL_NAMES in
+      // translator/concerns/toolNamePrefix.js, the union of OmniRoute PR #18720
+      // and BlockedPath/pi-meta-oauth #37/#39/#41.
+      toolNamePrefix: "_",
+    },
   },
   // Multi-endpoint: Meta accepts Chat Completions and Responses wire formats on
   // the same key (https://dev.meta.ai/docs/protocols). Muse Spark reasoning
