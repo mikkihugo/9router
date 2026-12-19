@@ -119,6 +119,8 @@ No impersonation, captured client payloads, or tool renaming is used.
 
 `@muse-code/sdk` is pinned in `optionalDependencies` and imported lazily; other providers never
 load it. `flake.nix` (`9router-bun-dependencies`) pins `outputHash` over `package.json` +
-`bun.lock`: refreshing `bun.lock` changes that hash, so `outputHash` must be updated from the
-throttled Nix build (`/srv/infra/scripts/nix-eval-throttled.sh nix build .#default --no-link -L`)
-before merging. (`bun install` also synced the previously missing `subset-font` entry in `bun.lock`.)
+`bun.lock`; it is refreshed via the throttled Nix build (`/srv/infra/scripts/nix-eval-throttled.sh
+nix build .#default --no-link -L`). Note that Nix skips rebuilding a fixed-output derivation whose
+declared `outputHash` already has a valid store path, so changing `bun.lock` alone reuses the old
+`node_modules` until `outputHash` changes. (`bun install` also synced the previously missing
+`subset-font` entry in `bun.lock`.)
