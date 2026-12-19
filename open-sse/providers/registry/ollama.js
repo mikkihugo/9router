@@ -22,27 +22,6 @@ export default {
     validateUrl: "https://ollama.com/api/tags",
     format: "ollama",
   },
-  // Native /api/chat is the default (upstream). A client speaking one of these
-  // formats goes straight to the matching /v1 endpoint, with no translation.
-  transports: [
-    {
-      format: "openai",
-      baseUrl: "https://ollama.com/v1/chat/completions",
-      clientPathSuffix: "/chat/completions",
-      auth: { combined: true, header: "Authorization", scheme: "bearer" },
-    },
-    {
-      format: "openai-responses",
-      baseUrl: "https://ollama.com/v1/responses",
-      auth: { combined: true, header: "Authorization", scheme: "bearer" },
-    },
-    {
-      format: "claude",
-      baseUrl: "https://ollama.com/v1/messages",
-      clientPathSuffix: "/v1/messages",
-      auth: { combined: true, header: "Authorization", scheme: "bearer", anthropicVersion: true },
-    },
-  ],
   models: [
     { id: "gpt-oss:120b", name: "GPT OSS 120B" },
     { id: "kimi-k2.5", name: "Kimi K2.5" },
