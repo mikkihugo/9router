@@ -27,6 +27,12 @@ import { resolveXaiModels, mergeCuratedXaiModels } from "open-sse/services/xaiMo
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
+import { resolveMuseModels } from "open-sse/services/museModels.js";
+import {
+  KEYED_OPENAI_MODELS_URL_BY_PROVIDER,
+  isListingProxyUnusable,
+  resolveKeyedOpenAiModels,
+} from "open-sse/services/keyedOpenAiModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
@@ -96,10 +102,31 @@ function comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByA
   };
 }
 
+// The connection's proxy for a live listing, or null when the listing must be
+// skipped (see isListingProxyUnusable); skipping falls back to the static list.
+async function resolveListingProxyOptions(conn, options) {
+  const proxyOptions = options?.proxyOptions ?? await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+  return isListingProxyUnusable(proxyOptions) ? null : proxyOptions;
+}
+
+// Live listing for a key-listed OpenAI-style provider, through the connection's proxy.
+async function resolveKeyedLiveModels(providerId, conn, options) {
+  const proxyOptions = await resolveListingProxyOptions(conn, options);
+  if (!proxyOptions) return null;
+  const result = await resolveKeyedOpenAiModels(providerId, conn, { signal: options?.signal, proxyOptions });
+  return result.models.length ? { models: result.models } : null;
+}
+
 // Per-provider live model resolvers. Each receives a connection record and
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
 const LIVE_MODEL_RESOLVERS = {
+  ...Object.fromEntries(
+    Object.keys(KEYED_OPENAI_MODELS_URL_BY_PROVIDER).map((providerId) => [
+      providerId,
+      (conn, options) => resolveKeyedLiveModels(providerId, conn, options),
+    ]),
+  ),
   ollama: resolveOllamaCloudModels,
   minimax: (conn) => resolveMiniMaxModels(conn),
   opencode: async (conn) => {
@@ -236,6 +263,15 @@ const LIVE_MODEL_RESOLVERS = {
     });
     if (!result?.models?.length) return null;
     return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
+  },
+  muse: async (conn, options) => {
+    const proxyOptions = await resolveListingProxyOptions(conn, options);
+    if (!proxyOptions) return null;
+    const result = await resolveMuseModels(
+      { accessToken: conn.accessToken, apiKey: conn.apiKey },
+      { signal: options?.signal, proxyOptions },
+    );
+    return result.models.length ? { models: result.models } : null;
   },
   cursor: async (conn) => {
     const result = await resolveCursorModels({
