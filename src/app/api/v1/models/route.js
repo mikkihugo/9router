@@ -28,6 +28,7 @@ import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMuseModels } from "open-sse/services/museModels.js";
+import { KEYED_OPENAI_MODELS_URL_BY_PROVIDER, resolveKeyedOpenAiModels } from "open-sse/services/keyedOpenAiModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
@@ -97,10 +98,26 @@ function comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByA
   };
 }
 
+// Live listing for a key-listed OpenAI-style provider. Keeps the connection's
+// proxy: unreadable proxy settings or a configured pool that resolves to nothing
+// skip the listing (static fallback) instead of calling the provider directly.
+async function resolveKeyedLiveModels(providerId, conn, options) {
+  const proxyOptions = options?.proxyOptions ?? await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+  if (proxyOptions?.source === "error" || (proxyOptions?.source === "none" && proxyOptions?.proxyPoolId)) return null;
+  const result = await resolveKeyedOpenAiModels(providerId, conn, { signal: options?.signal, proxyOptions });
+  return result.models.length ? { models: result.models } : null;
+}
+
 // Per-provider live model resolvers. Each receives a connection record and
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
 const LIVE_MODEL_RESOLVERS = {
+  ...Object.fromEntries(
+    Object.keys(KEYED_OPENAI_MODELS_URL_BY_PROVIDER).map((providerId) => [
+      providerId,
+      (conn, options) => resolveKeyedLiveModels(providerId, conn, options),
+    ]),
+  ),
   ollama: resolveOllamaCloudModels,
   minimax: (conn) => resolveMiniMaxModels(conn),
   opencode: async (conn) => {
