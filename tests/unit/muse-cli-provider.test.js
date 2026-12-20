@@ -46,7 +46,7 @@ vi.mock("@/lib/localDb", () => ({
 
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const { resolveTransport } = await import("../../open-sse/services/provider.js");
-const { resetMuseCliHostForTests } = await import("../../open-sse/services/museCliHost.js");
+const { resetMuseCliHostForTests, buildMuseCliChildEnv } = await import("../../open-sse/services/museCliHost.js");
 const { resolveMuseCliModels, clearMuseCliModelCache } = await import("../../open-sse/services/museCliModels.js");
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 const { MUSE_CLI_CONFIG } = await import("../../open-sse/config/runtimeConfig.js");
@@ -584,5 +584,21 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(isMuseCliConnection({ authType: "muse-cli", providerSpecificData: {} })).toBe(false);
     expect(isMuseCliConnection({ providerSpecificData: { authMode: "muse-cli" } })).toBe(true);
     expect(MUSE_CLI_TRANSPORT).toEqual({ format: "openai", baseUrl: "muse-cli://sdk" });
+  });
+});
+
+describe("buildMuseCliChildEnv", () => {
+  it("forwards TLS trust-root paths so muse serve can reach Muse behind a custom CA", () => {
+    const env = buildMuseCliChildEnv({
+      SSL_CERT_FILE: "/etc/custom/ca-bundle.crt",
+      SSL_CERT_DIR: "/etc/custom/certs",
+      NODE_EXTRA_CA_CERTS: "/etc/custom/extra.pem",
+      OPENAI_API_KEY: "sk-not-forwarded",
+    });
+    expect(env).toEqual({
+      SSL_CERT_FILE: "/etc/custom/ca-bundle.crt",
+      SSL_CERT_DIR: "/etc/custom/certs",
+      NODE_EXTRA_CA_CERTS: "/etc/custom/extra.pem",
+    });
   });
 });
