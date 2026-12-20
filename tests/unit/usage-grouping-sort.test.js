@@ -106,9 +106,9 @@ describe("API-key groups whose name and mask collide", () => {
 });
 
 describe("API-key grouping with real HMAC digests", () => {
-  it("keeps same-mask keys sk-machine-aaaaaa-1111 and sk-machine-bbbbbb-1111 in two groups", () => {
-    const entry = (apiKey, promptTokens) => ({
-      apiKeyId: apiKeyDigest(apiKey),
+  it("keeps same-mask keys sk-machine-aaaaaa-1111 and sk-machine-bbbbbb-1111 in two groups", async () => {
+    const entry = async (apiKey, promptTokens) => ({
+      apiKeyId: await apiKeyDigest(apiKey),
       apiKeyMasked: "sk-machi***1111",
       keyName: "sk-machi***1111",
       rawModel: "gpt-4",
@@ -117,7 +117,7 @@ describe("API-key grouping with real HMAC digests", () => {
       promptTokens,
     });
     const groups = buildUsageGroups(
-      { a: entry("sk-machine-aaaaaa-1111", 10), b: entry("sk-machine-bbbbbb-1111", 20) },
+      { a: await entry("sk-machine-aaaaaa-1111", 10), b: await entry("sk-machine-bbbbbb-1111", 20) },
       {}, "totalTokens", "desc", "keyName",
     );
 
@@ -127,8 +127,8 @@ describe("API-key grouping with real HMAC digests", () => {
     expect(groups.map((group) => group.summary.promptTokens).sort((x, y) => x - y)).toEqual([10, 20]);
   });
 
-  it("still merges rows for the same key across models into one keyName group", () => {
-    const apiKeyId = apiKeyDigest("sk-machine-aaaaaa-1111");
+  it("still merges rows for the same key across models into one keyName group", async () => {
+    const apiKeyId = await apiKeyDigest("sk-machine-aaaaaa-1111");
     const row = (model, requests) => ({
       apiKeyId, apiKeyMasked: "sk-machi***1111", keyName: "sk-machi***1111",
       rawModel: model, provider: "openai", requests,

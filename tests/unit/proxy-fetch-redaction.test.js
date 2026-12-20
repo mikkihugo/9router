@@ -136,7 +136,7 @@ describe("proxyFetch error redaction", () => {
     expect(logged).toContain("api.example.com");
   });
 
-  it("routes commented-out got-scraping warnings through redactUrlCredentials", () => {
+  it("statically guards the disabled got-scraping block against raw ${e.message} logging", () => {
     const source = fs.readFileSync(
       fileURLToPath(new URL("../../open-sse/utils/proxyFetch.js", import.meta.url)),
       "utf-8",
