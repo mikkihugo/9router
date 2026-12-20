@@ -10,3 +10,16 @@ export function describeFailure(error) {
   if (error?.name === "AbortError" || error?.name === "TimeoutError") return "timed out";
   return "request failed";
 }
+
+// Matches scheme://userinfo@ up to the last @ before the first slash/space, so
+// passwords containing raw or percent-encoded @ are fully covered.
+const URL_USERINFO_PATTERN = /(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s]*@/gi;
+
+/**
+ * Strip `user:pass@` userinfo from URLs inside an error message while keeping
+ * the diagnostic text (e.g. "response lost", ECONNREFUSED host:port) intact.
+ * Consumer: proxyFetch.js proxy warnings and strictProxy error wrapping.
+ */
+export function redactUrlCredentials(message) {
+  return String(message ?? "").replace(URL_USERINFO_PATTERN, "$1***@");
+}

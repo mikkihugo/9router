@@ -223,15 +223,19 @@ describe("recoverMinimaxRateLimitLocks", () => {
   // Lease connections also hold no accessToken at all. Probing them here would
   // send an OAuth bearer token to the wrong host/contract.
   it.each([
-    ["minimax-code", "mcode-access-cn"],
-    ["minimax-code-global", "mcode-access-global"],
-    ["minimax-code", null],
-  ])("keeps %s (accessToken=%s) out of Token Plan quota recovery", async (providerId, accessToken) => {
+    // Non-null apiKey isolates the providerId guard: dropping only
+    // `providerId !== "minimax"` would probe and clear these locks.
+    ["minimax-code", "mcode-access-cn", "mcode-stored-key-cn"],
+    ["minimax-code-global", "mcode-access-global", "mcode-stored-key-global"],
+    // Null apiKey + OAuth token also pins the credential guard.
+    ["minimax-code", "mcode-access-cn", null],
+    ["minimax-code", null, null],
+  ])("keeps %s (apiKey=%s) out of Token Plan quota recovery", async (providerId, accessToken, apiKey) => {
     mocks.getProviderConnections.mockResolvedValue([
       lockedConnection({
         provider: providerId,
         authType: "oauth",
-        apiKey: null,
+        apiKey,
         accessToken,
         refreshToken: "mcode-refresh",
       }),

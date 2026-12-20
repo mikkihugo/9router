@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import { createHash } from "node:crypto";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
@@ -9,6 +10,17 @@ function maskApiKey(key) {
   if (trimmed.length <= 12) return trimmed.charAt(0) + "***";
   // Keep the tail: keys sharing a machine-id prefix (team keys) must not collide.
   return trimmed.slice(0, 8) + "***" + trimmed.slice(-4);
+}
+
+const API_KEY_DIGEST_HEX_LENGTH = 24;
+
+// Non-reversible bucket id over the FULL key: maskApiKey keeps only first 8 +
+// last 4 chars, so two keys sharing both prefix and suffix would merge under
+// maskApiKey. All three byApiKey paths (daily rollup, overlay, 24h live) hash
+// the same trimmed key so buckets always join, without storing raw keys.
+function apiKeyDigest(key) {
+  if (!key || typeof key !== "string") return null;
+  return createHash("sha256").update(key.trim()).digest("hex").slice(0, API_KEY_DIGEST_HEX_LENGTH);
 }
 
 const PENDING_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
@@ -538,8 +550,8 @@ export async function getUsageStats(period = "all") {
         const apiKeyMasked = maskApiKey(apiKeyVal);
         const keyName = keyInfo?.name || apiKeyMasked || "Local (No API Key)";
         const apiKeyKey = apiKeyMasked || "local-no-key";
-        // Never expose the raw key stored in the daily rollup as a response key.
-        const akKey = `${apiKeyKey}|${rawModel}|${provider || "unknown"}`;
+        // Bucket by full-key digest, never the raw key stored in the daily rollup.
+        const akKey = `${apiKeyVal ? apiKeyDigest(apiKeyVal) : "local-no-key"}|${rawModel}|${provider || "unknown"}`;
         if (!stats.byApiKey[akKey]) {
           stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey, lastUsed: dateKey };
         }
@@ -593,7 +605,7 @@ export async function getUsageStats(period = "all") {
       }
 
       const apiKeyKey = (e.apiKey && typeof e.apiKey === "string")
-        ? `${maskApiKey(e.apiKey)}|${e.model}|${e.provider || "unknown"}`
+        ? `${apiKeyDigest(e.apiKey)}|${e.model}|${e.provider || "unknown"}`
         : "local-no-key";
       if (stats.byApiKey[apiKeyKey] && new Date(ts) > new Date(stats.byApiKey[apiKeyKey].lastUsed)) stats.byApiKey[apiKeyKey].lastUsed = ts;
 
@@ -666,10 +678,10 @@ export async function getUsageStats(period = "all") {
         const keyInfo = apiKeyMap[apiKeyVal];
         const apiKeyMasked = maskApiKey(apiKeyVal);
         const keyName = keyInfo?.name || apiKeyMasked;
-        // Key by the masked key (first 8 + last 4 chars), matching the daily
-        // rollup and lastUsed overlay, so raw API keys never leave the server
-        // while keys sharing a prefix stay in separate buckets.
-        const akKey = `${apiKeyMasked}|${r.model}|${r.provider || "unknown"}`;
+        // Bucket by full-key digest, matching the daily rollup and lastUsed
+        // overlay: raw keys never leave the server, and keys sharing both
+        // prefix and suffix stay in separate buckets. apiKeyMasked is display-only.
+        const akKey = `${apiKeyDigest(r.apiKey)}|${r.model}|${r.provider || "unknown"}`;
         if (!stats.byApiKey[akKey]) {
           stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel: r.model, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey: apiKeyMasked, lastUsed: r.timestamp };
         }
