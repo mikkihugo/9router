@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { spawnMock, listModelsMock, closeMock, getProviderConnectionsMock } = vi.hoisted(() => ({
@@ -519,25 +520,55 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
         return dir;
       };
 
-      const live = writeOwner("workspace-live", { pid: sleeper.pid, startedAtMs: Date.now(), hostname: os.hostname() }, hourAgo);
-      const dead = writeOwner("workspace-dead", { pid: deadPid, startedAtMs: Date.now() - 600_000, hostname: os.hostname() }, hourAgo);
-      const reused = writeOwner("workspace-reused", { pid: process.pid, startedAtMs: 1_600_000_000_000, hostname: os.hostname() }, hourAgo);
+      const readStartTicks = (pid) => {
+        const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+        return Number(stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/)[19]);
+      };
+
+      const live = writeOwner("workspace-live", { pid: sleeper.pid, startTicks: readStartTicks(sleeper.pid), hostname: os.hostname() }, hourAgo);
+      // Wall clock jumped back to 2020 (NTP/HZ skew), but raw start ticks match:
+      // tick-to-tick comparison must KEEP this live workspace.
+      const clockSkewed = writeOwner("workspace-skewed", { pid: process.pid, startTicks: readStartTicks(process.pid), startedAtMs: 1_600_000_000_000, hostname: os.hostname() }, hourAgo);
+      const unknownTicks = writeOwner("workspace-unknown-ticks", { pid: process.pid, hostname: os.hostname() }, hourAgo);
+      // Explicit JSON null must NOT coerce to tick 0 (Number(null) === 0).
+      const nullTicks = writeOwner("workspace-null-ticks", { pid: process.pid, startTicks: null, hostname: os.hostname() }, hourAgo);
+      const dead = writeOwner("workspace-dead", { pid: deadPid, startTicks: 1, hostname: os.hostname() }, hourAgo);
+      const reused = writeOwner("workspace-reused", { pid: process.pid, startTicks: readStartTicks(process.pid) + 100_000, hostname: os.hostname() }, hourAgo);
       const youngOwnerless = writeOwner("workspace-young", null);
       const oldOwnerless = writeOwner("workspace-old", null, dayAgo);
+      const orphanSidecar = path.join(hostRoot, "workspace-orphan.owner.json");
+      fs.writeFileSync(orphanSidecar, JSON.stringify({ pid: deadPid, startTicks: 1, hostname: os.hostname() }));
+      const symlinkSidecar = path.join(hostRoot, "workspace-sym.owner.json");
+      const oldTempSidecar = path.join(hostRoot, "workspace-old.owner.json.4242.111.tmp");
+      const youngTempSidecar = path.join(hostRoot, "workspace-young.owner.json.4242.222.tmp");
+      const symlinkTempSidecar = path.join(hostRoot, "workspace-sym.owner.json.4242.333.tmp");
+      fs.writeFileSync(oldTempSidecar, "{}");
+      fs.writeFileSync(youngTempSidecar, "{}");
+      fs.utimesSync(oldTempSidecar, dayAgo, dayAgo);
       const other = path.join(hostRoot, "other-dir");
       fs.mkdirSync(other);
       const file = path.join(hostRoot, "workspace-notes.txt");
       fs.writeFileSync(file, "keep");
+      fs.symlinkSync(file, symlinkSidecar);
+      fs.symlinkSync(file, symlinkTempSidecar);
 
       sweepStaleMuseWorkspaces(hostRoot);
 
       expect(fs.existsSync(live)).toBe(true);
       expect(fs.existsSync(`${live}.owner.json`)).toBe(true);
+      expect(fs.existsSync(clockSkewed)).toBe(true);
+      expect(fs.existsSync(unknownTicks)).toBe(true);
+      expect(fs.existsSync(nullTicks)).toBe(true);
+      expect(fs.existsSync(oldTempSidecar)).toBe(false);
+      expect(fs.existsSync(youngTempSidecar)).toBe(true);
+      expect(fs.existsSync(symlinkTempSidecar)).toBe(true);
       expect(fs.existsSync(dead)).toBe(false);
       expect(fs.existsSync(`${dead}.owner.json`)).toBe(false);
       expect(fs.existsSync(reused)).toBe(false);
       expect(fs.existsSync(youngOwnerless)).toBe(true);
       expect(fs.existsSync(oldOwnerless)).toBe(false);
+      expect(fs.existsSync(orphanSidecar)).toBe(false);
+      expect(fs.existsSync(symlinkSidecar)).toBe(true);
       expect(fs.existsSync(other)).toBe(true);
       expect(fs.existsSync(file)).toBe(true);
     } finally {
@@ -563,19 +594,66 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     }
   });
 
-  it("registers custom-server SIGINT/SIGTERM shutdown hooks independently of backgroundTokenRefresh import success", () => {
-    const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
-    const source = fs.readFileSync(path.join(repoRoot, "custom-server.js"), "utf8");
-    const fnStart = source.indexOf("function startBackgroundTokenRefreshFromCustomServer");
-    const importThen = source.indexOf(".then((m) =>", fnStart);
-    const sigintReg = source.indexOf('process.once("SIGINT", stop)', fnStart);
-    const sigtermReg = source.indexOf('process.once("SIGTERM", stop)', fnStart);
+  it("writes the ownership sidecar atomically with 0600 permissions and no leftover temp files", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-owner-test-"));
+    try {
+      const { hostRoot, workspaceDir } = prepareMuseCliHostDirs(base);
+      const sidecar = `${workspaceDir}.owner.json`;
+      const owner = JSON.parse(fs.readFileSync(sidecar, "utf8"));
+      expect(owner.pid).toBe(process.pid);
+      expect(Number.isFinite(owner.startTicks)).toBe(true);
+      expect(owner.hostname).toBe(os.hostname());
+      expect(fs.statSync(sidecar).mode & 0o777).toBe(0o600);
+      expect(fs.readdirSync(hostRoot).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
 
-    expect(fnStart).toBeGreaterThanOrEqual(0);
-    expect(importThen).toBeGreaterThan(fnStart);
-    expect(sigintReg).toBeGreaterThan(fnStart);
-    expect(sigintReg).toBeLessThan(importThen);
-    expect(sigtermReg).toBeLessThan(importThen);
+  it("invokes closeMuseCliHost from custom-server's shutdown handler even when backgroundTokenRefresh never loaded", async () => {
+    const require = createRequire(import.meta.url);
+    const customServerPath = path.join(fileURLToPath(new URL("../..", import.meta.url)), "custom-server.js");
+    delete require.cache[customServerPath];
+    const http = require("node:http");
+    const origCreateServer = http.createServer;
+    // Prevent custom-server from patching http.createServer for other tests.
+    http.createServer = (...args) => origCreateServer(...args);
+    try {
+      const { createShutdownHandler } = require(customServerPath);
+      const stopBackgroundRefresh = vi.fn();
+      const closeMuseHost = vi.fn(async () => {});
+      // backgroundTokenRefresh failed to import → no stopBackgroundRefresh set.
+      const stop = createShutdownHandler({
+        getStopBackgroundRefresh: () => null,
+        closeMuseHost,
+      });
+      await stop();
+      expect(stopBackgroundRefresh).not.toHaveBeenCalled();
+      expect(closeMuseHost).toHaveBeenCalledTimes(1);
+
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const failingStop = createShutdownHandler({
+          getStopBackgroundRefresh: () => () => {
+            throw Object.assign(new Error("db close failed via http://alice:s3cr3t@db.internal"), { code: "ECONNREFUSED" });
+          },
+          closeMuseHost: async () => { throw new Error("host close leaked http://bob:topsecret@proxy.internal"); },
+        });
+        await expect(failingStop()).resolves.toBeUndefined();
+        const logged = warn.mock.calls.map((args) => args.join(" ")).join("\n");
+        expect(warn).toHaveBeenCalledTimes(2);
+        expect(logged).toContain("[Shutdown]");
+        expect(logged).toContain("ECONNREFUSED");
+        expect(logged).not.toContain("s3cr3t");
+        expect(logged).not.toContain("topsecret");
+        expect(logged).not.toContain("db.internal");
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      http.createServer = origCreateServer;
+      delete require.cache[customServerPath];
+    }
   });
 
   it("exposes readUsage() on the shared host without sending a model turn", async () => {

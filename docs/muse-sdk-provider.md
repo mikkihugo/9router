@@ -97,16 +97,24 @@ No impersonation, captured client payloads, or tool renaming is used.
   stray directory, a symlinked `tmp/` is rejected via `lstat` before any `chmod`,
   and `os.tmpdir()` itself is forbidden. At startup, `sweepStaleMuseWorkspaces`
   uses explicit ownership sidecars (`<workspace>.owner.json` holding `{pid,
-  startedAtMs, hostname}`, keeping the workspace itself empty) and reclaims a
+  startTicks, hostname}`, written atomically via a same-directory temp file +
+  rename with mode `0600`, keeping the workspace itself empty) and reclaims a
   `workspace-*` only when its local owner pid is dead (`process.kill(pid, 0)`
-  → `ESRCH`; `EPERM` counts as alive), when `/proc/<pid>/stat` start time shows
-  the pid was reused (`doubt=1`: assumes Linux `USER_HZ=100` with a future-tick
-  fail-safe that skips the check if ticks look invalid), or when the directory
-  has no valid owner record and is older than 24 h. Workspaces owned by another
-  hostname (shared data dir) are left untouched. On shutdown,
-  `custom-server.js` registers its SIGINT/SIGTERM hook — which calls
-  `closeMuseCliHost()` — independently of `backgroundTokenRefresh` import
-  success, and a lazy `process.once("exit")` hook removes the workspace
+  → `ESRCH`; `EPERM` counts as alive), when raw `/proc/<pid>/stat` `starttime`
+  ticks differ from the recorded `startTicks` (ticks-to-ticks comparison needs
+  no `USER_HZ`/`btime` conversion and is immune to NTP/clock steps; when ticks
+  are unknown on either side, a live pid is always KEPT), or when the directory
+  has no valid owner record and is older than 24 h. Orphaned regular-file
+  `workspace-*.owner.json` sidecars whose directory is already gone, plus stale
+  `workspace-*.owner.json.*.tmp` regular files older than 1 h (young temp files
+  and symlinks are never touched). `startTicks` is omitted when unknown and only
+  an explicit finite number counts as known (`null` never coerces to tick 0).
+  Workspaces owned by another hostname (shared data dir) are left untouched. On
+  shutdown, `custom-server.js` registers its SIGINT/SIGTERM hook
+  (`createShutdownHandler`, which calls `closeMuseCliHost()`) independently of
+  `backgroundTokenRefresh` import success, logs category-only `[Shutdown]`
+  warnings (validated error name/code, never message bodies) on shutdown
+  failures, and a lazy `process.once("exit")` hook removes the workspace
   synchronously. The `"serve"` subcommand is required: without it `muse` starts
   the interactive TUI and exits 0 (`cleanShutdown`) on piped stdio before
   answering `initialize`.
