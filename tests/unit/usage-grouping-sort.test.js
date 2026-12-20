@@ -77,3 +77,17 @@ describe("Usage table sort fields", () => {
     expect(groupOrder(buildUsageGroups(data, {}, field, "desc", "keyName"))).toEqual(["bob", "alice"]);
   });
 });
+
+describe("API-key groups whose name and mask collide", () => {
+  it("keeps keys apart by full apiKeyId even when the first six id characters match", () => {
+    const item = (apiKeyId, promptTokens) => ({
+      keyName: "sk-machi***1111", apiKeyMasked: "sk-machi***1111", apiKeyId,
+      rawModel: "gpt-4", provider: "openai", requests: 1, promptTokens, completionTokens: 0, cost: 0,
+    });
+    const groups = buildUsageGroups(
+      { a: item("2c26faaaaaaaaaaaaaaaaaaa", 10), b: item("2c26fabbbbbbbbbbbbbbbbbb", 20) },
+      {}, "totalTokens", "desc", "keyName",
+    );
+    expect(groups.map((group) => group.summary.promptTokens).sort((x, y) => x - y)).toEqual([10, 20]);
+  });
+});

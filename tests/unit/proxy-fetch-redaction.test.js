@@ -1,6 +1,7 @@
 // Proxy errors from undici or protocol adapters can embed the full proxy URL
 // (http://user:pass@host:port). Server logs and strictProxy errors must never
 // leak those credentials.
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { undiciFetchMock } = vi.hoisted(() => ({ undiciFetchMock: vi.fn() }));
@@ -57,10 +58,15 @@ describe("proxyFetch error redaction", () => {
     )).rejects.toThrow("[ProxyFetch] Proxy required but failed (strictProxy=true): adapter tunnel to http://***@127.0.0.1:3128 refused");
   });
 
-  it("redacts schemeless proxy userinfo from a non-strict adapter error and keeps its type", async () => {
-    class AdapterTunnelError extends Error {}
+  it("rethrows a non-strict adapter failure without proxy credentials in message, cause or custom fields", async () => {
+    const adapterError = Object.assign(
+      new Error("proxy alice:s3cr3t/pa@ss@proxy.internal:3128 refused", {
+        cause: new Error(`dial ${PROXY_WITH_CREDS} failed`),
+      }),
+      { name: "AdapterTunnelError", code: "ECONNREFUSED", proxyUrl: PROXY_WITH_CREDS },
+    );
     const directFetch = Object.assign(
-      vi.fn(async () => { throw new AdapterTunnelError("proxy alice:s3cr3t-proxy-pass@proxy.internal:3128 refused"); }),
+      vi.fn(async () => { throw adapterError; }),
       { proxyCapable: true },
     );
 
@@ -70,8 +76,28 @@ describe("proxyFetch error redaction", () => {
       { connectionProxyEnabled: true, connectionProxyUrl: PROXY_WITH_CREDS },
     ).catch((error) => error);
 
-    expect(failure).toBeInstanceOf(AdapterTunnelError);
-    expect(`${failure.message}\n${failure.stack}`).not.toMatch(/alice|s3cr3t/);
-    expect(failure.message).toBe("proxy ***@proxy.internal:3128 refused");
+    expect(inspect(failure, { depth: 6, showHidden: true })).not.toMatch(/alice|s3cr3t/);
+    expect([failure.name, failure.code, failure.message])
+      .toEqual(["AdapterTunnelError", "ECONNREFUSED", "proxy ***@proxy.internal:3128 refused"]);
+  });
+});
+
+describe("redactUrlCredentials", () => {
+  it("strips userinfo in URL and schemeless form and leaves host:port, IPv6 and e-mail text intact", async () => {
+    const { redactUrlCredentials } = await import("../../open-sse/utils/describeFailure.js");
+    const cases = [
+      "connect ECONNREFUSED 10.0.0.1:3128",
+      "connect ECONNREFUSED [::1]:3128",
+      "notify ops@example.com",
+      "via http://alice:pa/ss@proxy:3128 failed",
+      "proxy alice:pa/ss@proxy:3128 refused",
+    ];
+    expect(cases.map(redactUrlCredentials)).toEqual([
+      "connect ECONNREFUSED 10.0.0.1:3128",
+      "connect ECONNREFUSED [::1]:3128",
+      "notify ops@example.com",
+      "via http://***@proxy:3128 failed",
+      "proxy ***@proxy:3128 refused",
+    ]);
   });
 });

@@ -50,13 +50,15 @@ export function getGroupKey(item, keyField) {
   }
 }
 
-// Short digest suffix that tells apart API-key groups whose name and mask
-// collide (same first 8 and last 4 characters). The digest is the bucket id
-// usageRepo already exposes, never the key itself.
+// Display-only digest suffix for API-key groups whose name and mask collide
+// (same first 8 and last 4 characters). Group identity always uses the full
+// apiKeyId (the bucket digest usageRepo already exposes, never the key), so
+// two ids sharing this prefix still keep separate totals.
 const API_KEY_ID_LABEL_LENGTH = 6;
+const GROUP_ID_SEPARATOR = "\u0000";
 
-// Labels shared by more than one distinct apiKeyId, so those groups get the
-// id suffix and keep separate totals instead of being summed into one row.
+// Labels shared by more than one distinct apiKeyId; those groups are keyed by
+// label + full apiKeyId instead of being summed into one row.
 function findCollidingKeyLabels(data) {
   const idsByLabel = new Map();
   for (const item of data) {
@@ -74,12 +76,13 @@ export function groupDataByKey(data, keyField) {
   const collidingKeyLabels = keyField === "keyName" ? findCollidingKeyLabels(data) : new Set();
   data.forEach((item) => {
     const label = getGroupKey(item, keyField);
-    const gk = collidingKeyLabels.has(label) && item.apiKeyId
-      ? `${label} #${item.apiKeyId.slice(0, API_KEY_ID_LABEL_LENGTH)}`
-      : label;
+    const splitByKeyId = collidingKeyLabels.has(label) && Boolean(item.apiKeyId);
+    // groupId: identity (map key, React key, expand state); groupKey: display label.
+    const gk = splitByKeyId ? `${label}${GROUP_ID_SEPARATOR}${item.apiKeyId}` : label;
     if (!groups[gk]) {
       groups[gk] = {
-        groupKey: gk,
+        groupId: gk,
+        groupKey: splitByKeyId ? `${label} #${item.apiKeyId.slice(0, API_KEY_ID_LABEL_LENGTH)}` : label,
         summary: { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, cost: 0, inputCost: 0, cachedCost: 0, outputCost: 0, lastUsed: null, pending: 0 },
         items: [],
       };
