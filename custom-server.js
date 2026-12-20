@@ -16,22 +16,33 @@ process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
 let backgroundRefreshStarted = false;
 let stopBackgroundRefresh = null;
 
-function startBackgroundTokenRefreshFromCustomServer() {
-  if (backgroundRefreshStarted) return;
-  backgroundRefreshStarted = true;
-  // Register shutdown hooks unconditionally: the Muse host must still close on
-  // SIGINT/SIGTERM even when backgroundTokenRefresh fails to import (e.g. the
-  // published standalone CLI, which has no src/ directory).
-  const stop = () => {
+// Build the SIGINT/SIGTERM handler independently of backgroundTokenRefresh so
+// the Muse CLI host is closed even when backgroundTokenRefresh fails to load
+// (e.g. the published standalone CLI, which has no src/ directory).
+function createShutdownHandler({ getStopBackgroundRefresh, closeMuseHost }) {
+  return async () => {
     try {
-      stopBackgroundRefresh?.();
+      getStopBackgroundRefresh?.()?.();
     } catch {
       /* ignore */
     }
-    import(pathToFileURL(path.join(__dirname, "open-sse", "services", "museCliHost.js")).href)
-      .then((hostMod) => hostMod.closeMuseCliHost())
-      .catch(() => { /* best-effort muse host shutdown */ });
+    try {
+      await closeMuseHost?.();
+    } catch {
+      /* best-effort muse host shutdown */
+    }
   };
+}
+
+function startBackgroundTokenRefreshFromCustomServer() {
+  if (backgroundRefreshStarted) return;
+  backgroundRefreshStarted = true;
+  const stop = createShutdownHandler({
+    getStopBackgroundRefresh: () => stopBackgroundRefresh,
+    closeMuseHost: () => import(pathToFileURL(path.join(__dirname, "open-sse", "services", "museCliHost.js")).href)
+      .then((hostMod) => hostMod.closeMuseCliHost())
+      .catch(() => { /* best-effort muse host shutdown */ }),
+  });
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 
@@ -133,6 +144,8 @@ http.createServer = (...args) => {
   };
   return server;
 };
+
+module.exports = { createShutdownHandler };
 
 if (require.main === module) {
   const standalone = path.join(__dirname, "server.js");

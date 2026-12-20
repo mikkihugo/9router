@@ -34,12 +34,6 @@ const CHILD_TMP_DIR_NAME = "tmp";
 const PRIVATE_DIR_MODE = 0o700;
 const OWNER_SIDECAR_SUFFIX = ".owner.json";
 const STALE_OWNERLESS_WORKSPACE_AGE_MS = 24 * 60 * 60 * 1000;
-const PID_REUSE_TOLERANCE_MS = 15_000;
-// Linux USER_HZ is 100 on x86_64/arm64 (doubt=1). If /proc start ticks would
-// land in the future (a kernel with a different USER_HZ), the PID-reuse check
-// skips rather than risk reclaiming a live process's workspace.
-// Falsifier: a live process's computed /proc start time exceeds Date.now()+5s.
-const LINUX_USER_HZ = 100;
 
 // Exact env vars forwarded to `muse serve` (SDK `env` REPLACES the child env).
 // Covers binary lookup, locale, temp dir, TLS trust-root paths, and the CLI's own sign-in/config dirs
@@ -152,14 +146,27 @@ function workspaceOwnerPath(workspaceDir) {
   return `${workspaceDir}${OWNER_SIDECAR_SUFFIX}`;
 }
 
-// Sidecar ownership record keeps the workspace directory itself empty.
+// Sidecar ownership record keeps the workspace directory itself empty. Written
+// atomically (same-dir temp file + rename, mode 0600) so a crash mid-write never
+// leaves a truncated owner record that a later sweep could misread.
 function writeWorkspaceOwner(workspaceDir) {
   const owner = {
     pid: process.pid,
-    startedAtMs: Math.round(Date.now() - process.uptime() * 1000),
+    startTicks: readLinuxProcessStartTicks(process.pid),
     hostname: os.hostname(),
   };
-  fs.writeFileSync(workspaceOwnerPath(workspaceDir), JSON.stringify(owner), { mode: 0o600 });
+  const target = workspaceOwnerPath(workspaceDir);
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(owner), { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, target);
+  } finally {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // Best-effort temp cleanup.
+    }
+  }
 }
 
 function isPidAlive(pid) {
@@ -172,7 +179,10 @@ function isPidAlive(pid) {
   }
 }
 
-function readLinuxProcessStartMs(pid) {
+// Raw /proc/<pid>/stat field 22 (starttime in kernel clock ticks). Comparing
+// ticks to ticks needs no USER_HZ or /proc/stat btime conversion and is immune
+// to wall-clock steps (NTP, suspend/resume, manual clock changes).
+function readLinuxProcessStartTicks(pid) {
   if (process.platform !== "linux") return null;
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -180,12 +190,7 @@ function readLinuxProcessStartMs(pid) {
     if (closeParen < 0) return null;
     // After comm's closing paren: index 0 is state (field 3), index 19 is starttime (field 22).
     const startTicks = Number(stat.slice(closeParen + 1).trim().split(/\s+/)[19]);
-    if (!Number.isFinite(startTicks)) return null;
-    const btimeLine = fs.readFileSync("/proc/stat", "utf8").split("\n").find((line) => line.startsWith("btime "));
-    const btimeSec = Number(btimeLine?.trim().split(/\s+/)[1]);
-    if (!Number.isFinite(btimeSec)) return null;
-    const startMs = btimeSec * 1000 + (startTicks / LINUX_USER_HZ) * 1000;
-    return startMs > Date.now() + 5000 ? null : startMs;
+    return Number.isFinite(startTicks) && startTicks >= 0 ? startTicks : null;
   } catch {
     return null;
   }
@@ -201,25 +206,26 @@ function readWorkspaceOwner(ownerPath) {
 }
 
 // A workspace is reclaimed only when its local owner pid is dead (ESRCH), or
-// the pid was reused by a process with a materially different start time, or
-// it has no valid owner record and is older than 24 h. Workspaces owned by a
-// live pid (including EPERM) or another hostname are never touched.
+// the pid was reused (different raw start ticks on Linux), or it has no valid
+// owner record and is older than 24 h. When ticks are unknown (non-Linux, an
+// older sidecar without startTicks, or unreadable /proc), err toward KEEP for
+// a live pid. Workspaces owned by a live pid (including EPERM) or another
+// hostname are never touched.
 function isReclaimableWorkspace(dir, now, maxOwnerlessAgeMs) {
   const owner = readWorkspaceOwner(workspaceOwnerPath(dir));
   if (!owner) return now - fs.statSync(dir).mtimeMs > maxOwnerlessAgeMs;
   if (owner.hostname && owner.hostname !== os.hostname()) return false;
   const pid = Number(owner.pid);
   if (!isPidAlive(pid)) return true;
-  const actualStartMs = readLinuxProcessStartMs(pid);
-  const recordedStartMs = Number(owner.startedAtMs);
-  return Number.isFinite(recordedStartMs)
-    && actualStartMs !== null
-    && Math.abs(actualStartMs - recordedStartMs) > PID_REUSE_TOLERANCE_MS;
+  const actualTicks = readLinuxProcessStartTicks(pid);
+  const recordedTicks = Number(owner.startTicks);
+  return Number.isFinite(recordedTicks) && actualTicks !== null && actualTicks !== recordedTicks;
 }
 
 // Remove workspace-* directories whose owner is provably gone (dead/reused pid,
-// or ownerless and older than 24 h). Live processes' workspaces, remote-host
-// workspaces, symlinks, files, and tmp/ are never removed.
+// or ownerless and older than 24 h), plus orphaned workspace-*.owner.json
+// regular files whose directory is already gone. Live processes' workspaces,
+// remote-host workspaces, symlinks, other files, and tmp/ are never removed.
 export function sweepStaleMuseWorkspaces(hostRoot, { now = Date.now(), maxOwnerlessAgeMs = STALE_OWNERLESS_WORKSPACE_AGE_MS } = {}) {
   let entries;
   try {
@@ -228,6 +234,18 @@ export function sweepStaleMuseWorkspaces(hostRoot, { now = Date.now(), maxOwnerl
     return;
   }
   for (const entry of entries) {
+    if (entry.isFile() && entry.name.startsWith(WORKSPACE_PREFIX) && entry.name.endsWith(OWNER_SIDECAR_SUFFIX)) {
+      const orphanSidecar = path.join(hostRoot, entry.name);
+      const workspaceName = entry.name.slice(0, -OWNER_SIDECAR_SUFFIX.length);
+      try {
+        if (!fs.existsSync(path.join(hostRoot, workspaceName))) {
+          fs.rmSync(orphanSidecar, { force: true });
+        }
+      } catch {
+        // Best-effort orphan sidecar cleanup.
+      }
+      continue;
+    }
     if (!entry.isDirectory() || !entry.name.startsWith(WORKSPACE_PREFIX)) continue;
     const dir = path.join(hostRoot, entry.name);
     if (dir === sharedHostDirs?.workspaceDir) continue;
