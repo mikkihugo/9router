@@ -30,7 +30,7 @@ const APPROVAL_MODE = "denyUnmatched";
 const WORKSPACE_PREFIX = "9router-muse-workspace-";
 
 // Exact env vars forwarded to `muse serve` (SDK `env` REPLACES the child env).
-// Covers binary lookup, locale, temp dir, and the CLI's own sign-in/config dirs
+// Covers binary lookup, locale, temp dir, TLS trust-root paths, and the CLI's own sign-in/config dirs
 // (HOME + XDG_*; MUSE_HOME if set) plus standard proxy vars, while keeping every
 // 9router provider key/token out of the child process.
 // doubt=1: Muse Code CLI 1.5.1's public SDK names no MUSE_* env override; HOME
@@ -48,6 +48,11 @@ const MUSE_CLI_ENV_ALLOWLIST = Object.freeze([
   "TMP",
   "LANG",
   "MUSE_HOME",
+  // TLS trust roots: paths only, needed where the system store is not at
+  // /etc/ssl/certs (minimal containers, corporate MITM proxies).
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
   "HTTPS_PROXY",
   "HTTP_PROXY",
   "ALL_PROXY",
