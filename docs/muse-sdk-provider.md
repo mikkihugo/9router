@@ -107,6 +107,13 @@ No impersonation, captured client payloads, or tool renaming is used.
   - `approvalMode: "denyUnmatched"` with no `onApproval` handler: fail-closed default-deny for
     anything not already disabled.
   - The sandbox is **not** disabled (`--disable-sandbox` is never passed).
+  - **Curated child env:** `MuseClient.spawn` `env` replaces the child environment, so 9router
+    passes only `buildMuseCliChildEnv()`'s allow-list (`PATH`, `HOME`, `USER`, `LOGNAME`,
+    `TMPDIR`/`TEMP`/`TMP`, `LANG`/`LC_*`, `XDG_*`, optional `MUSE_HOME` path, standard proxy vars).
+    Provider API keys and tokens from the 9router process are never forwarded to `muse serve`.
+  - **Capabilities:** `requestedCapabilities: []`, `userInputDialogs: false`. The SDK itself adds
+    `sessionMcp` during `MuseClient.spawn`, but 9router configures no MCP servers on `muse-cli`
+    sessions (`config.mcpServers` is never sent).
 
 ## Failure modes
 

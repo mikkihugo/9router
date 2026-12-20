@@ -23,9 +23,54 @@ export const MUSE_CLI_SERVE_ARGS = Object.freeze([
   "--disable-request-user-input",
   "--no-session-log",
 ]);
+// The SDK automatically adds `sessionMcp` to requestedCapabilities in
+// MuseClient.spawn; 9router configures no MCP servers on `muse-cli` sessions.
 const SPAWN_CAPABILITIES = Object.freeze({ requestedCapabilities: [], userInputDialogs: false });
 const APPROVAL_MODE = "denyUnmatched";
 const WORKSPACE_PREFIX = "9router-muse-workspace-";
+
+// Exact env vars forwarded to `muse serve` (SDK `env` REPLACES the child env).
+// Covers binary lookup, locale, temp dir, and the CLI's own sign-in/config dirs
+// (HOME + XDG_*; MUSE_HOME if set) plus standard proxy vars, while keeping every
+// 9router provider key/token out of the child process.
+// doubt=1: Muse Code CLI 1.5.1's public SDK names no MUSE_* env override; HOME
+// and XDG_* are the documented OS config/data roots, and MUSE_HOME is forwarded
+// only as an optional path override (never MUSE_* keys/tokens).
+// Falsifier: `muse serve` fails to find its stored login under a scrubbed env
+// while succeeding with the full parent env on the same HOME/XDG dirs.
+const MUSE_CLI_ENV_ALLOWLIST = Object.freeze([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "MUSE_HOME",
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "https_proxy",
+  "http_proxy",
+  "all_proxy",
+  "no_proxy",
+]);
+const MUSE_CLI_ENV_PREFIXES = Object.freeze(["LC_", "XDG_"]);
+
+// SDK `env` REPLACES the child environment: forward only allow-listed
+// system/locale/XDG/CLI-config vars, never 9router provider keys or tokens.
+export function buildMuseCliChildEnv(sourceEnv = process.env) {
+  const env = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (typeof value !== "string") continue;
+    if (MUSE_CLI_ENV_ALLOWLIST.includes(key) || MUSE_CLI_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
 
 let sharedHost = null;
 let sharedHostPromise = null;
@@ -176,6 +221,7 @@ async function spawnSharedHost() {
     ...(MUSE_CLI_CONFIG.binary ? { museBin: MUSE_CLI_CONFIG.binary } : {}),
     args: [...MUSE_CLI_SERVE_ARGS],
     cwd: workspaceRoot,
+    env: buildMuseCliChildEnv(),
     clientInfo: { ...CLIENT_INFO },
     capabilities: { ...SPAWN_CAPABILITIES },
     shutdownTimeoutMs: MUSE_CLI_CONFIG.shutdownTimeoutMs,
