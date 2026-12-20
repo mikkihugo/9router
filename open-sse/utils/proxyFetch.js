@@ -61,7 +61,7 @@ async function getGotScraping() {
     _gotScraping = typeof mod.gotScraping === "function" ? mod.gotScraping : null;
     if (_gotScraping) dbg("TLS", "got-scraping loaded (browser-like JA3 enabled)");
   } catch (e) {
-    console.warn(`[ProxyFetch] got-scraping unavailable, falling back to native fetch: ${e.message}`);
+    console.warn(`[ProxyFetch] got-scraping unavailable, falling back to native fetch: ${redactUrlCredentials(e?.message)}`);
     _gotScraping = null;
   }
   return _gotScraping;
@@ -131,7 +131,7 @@ async function tryGotScrapingFetch(url, options) {
     }
     return res;
   } catch (e) {
-    console.warn(`[ProxyFetch] got-scraping request failed, fallback to native fetch: ${e.message}`);
+    console.warn(`[ProxyFetch] got-scraping request failed, fallback to native fetch: ${redactUrlCredentials(e?.message)}`);
     return null;
   }
 }
@@ -207,7 +207,7 @@ async function resolveRealIP(hostname) {
     DNS_CACHE.set(hostname, { ip: addresses[0], expiry: Date.now() + MEMORY_CONFIG.dnsCacheTtlMs });
     return addresses[0];
   } catch (error) {
-    console.warn(`[ProxyFetch] DNS resolve failed for ${hostname}:`, error.message);
+    console.warn(`[ProxyFetch] DNS resolve failed for ${redactUrlCredentials(hostname)}:`, redactUrlCredentials(error?.message ?? error));
     return null;
   }
 }
@@ -399,7 +399,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
         throw err;
       }
       // ponytail: in-memory insecure agent fallback for self-signed MITM corporate/antivirus certs
-      console.warn(`[ProxyFetch] TLS cert verification failed (${err.cause?.code || err.code}), retrying with insecure TLS: ${url}`);
+      console.warn(`[ProxyFetch] TLS cert verification failed (${err.cause?.code || err.code}), retrying with insecure TLS: ${redactUrlCredentials(safeTargetHost(url))}`);
       const insecureDispatcher = await getDispatcher(proxyUrl, true, forceFreshSocket);
       return await rawFetch(url, { ...options, dispatcher: insecureDispatcher });
     }
@@ -415,7 +415,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
       && isFreshSocketReplayEnabled()
       && isStaleSocketError(err)
     ) {
-      dbg("FETCH", `stale keep-alive socket (${err.cause?.code || err.code || err.message}), retrying on fresh socket: ${url}`);
+      dbg("FETCH", `stale keep-alive socket (${err.cause?.code || err.code || redactUrlCredentials(err.message)}), retrying on fresh socket: ${redactUrlCredentials(safeTargetHost(url))}`);
       return await fetchWithTlsFallback(url, options, proxyUrl, true);
     }
     throw err;

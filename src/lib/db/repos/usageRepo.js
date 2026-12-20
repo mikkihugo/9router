@@ -1,5 +1,5 @@
 import { EventEmitter } from "events";
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
@@ -13,14 +13,33 @@ function maskApiKey(key) {
 }
 
 const API_KEY_DIGEST_HEX_LENGTH = 24;
+const USAGE_BUCKET_SUBKEY_CONTEXT = "usage-bucket-v1";
+const DEFAULT_API_KEY_SECRET = "endpoint-proxy-api-key-secret";
+let cachedUsageSecret = null;
+let cachedUsageBucketKey = null;
 
-// Non-reversible bucket id over the FULL key: maskApiKey keeps only first 8 +
-// last 4 chars, so two keys sharing both prefix and suffix would merge under
-// maskApiKey. All three byApiKey paths (daily rollup, overlay, 24h live) hash
-// the same trimmed key so buckets always join, without storing raw keys.
-function apiKeyDigest(key) {
+function getUsageBucketKey() {
+  const secret = process.env.API_KEY_SECRET || DEFAULT_API_KEY_SECRET;
+  if (secret !== cachedUsageSecret) {
+    cachedUsageSecret = secret;
+    cachedUsageBucketKey = createHmac("sha256", secret).update(USAGE_BUCKET_SUBKEY_CONTEXT).digest();
+  }
+  return cachedUsageBucketKey;
+}
+
+// Keyed bucket id over the FULL key, using HMAC-SHA256 under a subkey derived
+// from API_KEY_SECRET ("usage-bucket-v1"). An unsalted sha256 exposed via
+// /api/usage/stats is an offline confirmation oracle for low-entropy keys.
+// maskApiKey keeps only first 8 + last 4 chars, so two keys sharing both
+// prefix and suffix would merge under maskApiKey. All three byApiKey paths
+// (daily rollup, overlay, 24h live) hash the same trimmed key so buckets
+// always join, without storing raw keys. Rotating API_KEY_SECRET re-buckets
+// historical and live rows under new digests at read time (rollups retain the
+// local key, so request/token totals are unchanged, but bucket ids do not
+// join across a rotation).
+export function apiKeyDigest(key) {
   if (!key || typeof key !== "string") return null;
-  return createHash("sha256").update(key.trim()).digest("hex").slice(0, API_KEY_DIGEST_HEX_LENGTH);
+  return createHmac("sha256", getUsageBucketKey()).update(key.trim()).digest("hex").slice(0, API_KEY_DIGEST_HEX_LENGTH);
 }
 
 const PENDING_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
@@ -679,7 +698,7 @@ export async function getUsageStats(period = "all") {
         const keyInfo = apiKeyMap[apiKeyVal];
         const apiKeyMasked = maskApiKey(apiKeyVal);
         const keyName = keyInfo?.name || apiKeyMasked;
-        // Bucket by full-key digest, matching the daily rollup and lastUsed
+        // Bucket by full-key HMAC digest, matching the daily rollup and lastUsed
         // overlay: raw keys never leave the server, and keys sharing both
         // prefix and suffix stay in separate buckets. apiKeyMasked is display-only.
         const akKey = `${apiKeyDigest(r.apiKey)}|${r.model}|${r.provider || "unknown"}`;

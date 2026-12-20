@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildUsageGroups, USAGE_VALUE_COLUMNS } from "@/shared/utils/usageGrouping.js";
+import { apiKeyDigest } from "@/lib/db/repos/usageRepo.js";
 
 const groupOrder = (groups) => groups.map(({ groupKey }) => groupKey);
 
@@ -101,5 +102,43 @@ describe("API-key groups whose name and mask collide", () => {
       "sk-machi***1111 (sk-machi***1111) #2c26faa",
       "sk-machi***1111 (sk-machi***1111) #2c26fab",
     ]);
+  });
+});
+
+describe("API-key grouping with real HMAC digests", () => {
+  it("keeps same-mask keys sk-machine-aaaaaa-1111 and sk-machine-bbbbbb-1111 in two groups", () => {
+    const entry = (apiKey, promptTokens) => ({
+      apiKeyId: apiKeyDigest(apiKey),
+      apiKeyMasked: "sk-machi***1111",
+      keyName: "sk-machi***1111",
+      rawModel: "gpt-4",
+      provider: "openai",
+      requests: 1,
+      promptTokens,
+    });
+    const groups = buildUsageGroups(
+      { a: entry("sk-machine-aaaaaa-1111", 10), b: entry("sk-machine-bbbbbb-1111", 20) },
+      {}, "totalTokens", "desc", "keyName",
+    );
+
+    expect(groups).toHaveLength(2);
+    expect(new Set(groups.map((group) => group.groupId)).size).toBe(2);
+    expect(groups.every((group) => group.groupKey.includes("sk-machi***1111"))).toBe(true);
+    expect(groups.map((group) => group.summary.promptTokens).sort((x, y) => x - y)).toEqual([10, 20]);
+  });
+
+  it("still merges rows for the same key across models into one keyName group", () => {
+    const apiKeyId = apiKeyDigest("sk-machine-aaaaaa-1111");
+    const row = (model, requests) => ({
+      apiKeyId, apiKeyMasked: "sk-machi***1111", keyName: "sk-machi***1111",
+      rawModel: model, provider: "openai", requests,
+    });
+    const groups = buildUsageGroups(
+      { a: row("gpt-4", 2), b: row("gpt-5", 3) },
+      {}, "requests", "desc", "keyName",
+    );
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].summary.requests).toBe(5);
   });
 });
