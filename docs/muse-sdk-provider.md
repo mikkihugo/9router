@@ -94,14 +94,22 @@ No impersonation, captured client payloads, or tool renaming is used.
   `assertMuseCliDirPlacement` compares **realpaths** (`fs.realpathSync` through
   the deepest existing ancestor) before `mkdtemp` creates the workspace, so a
   symlinked `tmp/` pointing into `workspace-*` is rejected without leaving a
-  stray directory, and `os.tmpdir()` itself is forbidden. At startup,
-  `sweepStaleMuseWorkspaces` removes only `workspace-*` directories whose mtime
-  predates the current process (never symlinks, files, `tmp/`, or a live
-  process's workspace). On shutdown, `custom-server.js`'s existing SIGINT/SIGTERM
-  hook calls `closeMuseCliHost()`, and a lazy `process.once("exit")` hook removes
-  the workspace synchronously. The `"serve"` subcommand is required: without it
-  `muse` starts the interactive TUI and exits 0 (`cleanShutdown`) on piped stdio
-  before answering `initialize`.
+  stray directory, a symlinked `tmp/` is rejected via `lstat` before any `chmod`,
+  and `os.tmpdir()` itself is forbidden. At startup, `sweepStaleMuseWorkspaces`
+  uses explicit ownership sidecars (`<workspace>.owner.json` holding `{pid,
+  startedAtMs, hostname}`, keeping the workspace itself empty) and reclaims a
+  `workspace-*` only when its local owner pid is dead (`process.kill(pid, 0)`
+  → `ESRCH`; `EPERM` counts as alive), when `/proc/<pid>/stat` start time shows
+  the pid was reused (`doubt=1`: assumes Linux `USER_HZ=100` with a future-tick
+  fail-safe that skips the check if ticks look invalid), or when the directory
+  has no valid owner record and is older than 24 h. Workspaces owned by another
+  hostname (shared data dir) are left untouched. On shutdown,
+  `custom-server.js` registers its SIGINT/SIGTERM hook — which calls
+  `closeMuseCliHost()` — independently of `backgroundTokenRefresh` import
+  success, and a lazy `process.once("exit")` hook removes the workspace
+  synchronously. The `"serve"` subcommand is required: without it `muse` starts
+  the interactive TUI and exits 0 (`cleanShutdown`) on piped stdio before
+  answering `initialize`.
 - **Usage read (`usage/read`):** `MuseCliHost.readUsage()` (or `readMuseCliUsage()`)
   calls `client.readUsage()` on the shared host — a query, never a model turn.
 - **Sessions:** cached per `connectionId:providerSessionId` (LRU cap 64). Model changes call
