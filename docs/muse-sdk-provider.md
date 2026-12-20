@@ -82,13 +82,26 @@ No impersonation, captured client payloads, or tool renaming is used.
   `<DATA_DIR|~/.9router>/muse-cli/` (via `open-sse/utils/writableDataDir.js`):
   `workspace-*` (empty, non-repo, removed on host exit) and `tmp/` (`0700`, kept for
   reuse). `MuseClient.spawn` overrides the child's `TMPDIR`/`TEMP`/`TMP` to that
-  sibling `tmp/` directory. Muse Code 1.5.1 refuses to start when `TMPDIR`'s
-  process-lifetime tool-output root (`<TMPDIR>/tbh-process-lifetime-memory-*`)
-  lands inside the workspace or its ancestor tree — e.g. `workspace=/tmp/ws-*`
-  with `TMPDIR=/tmp` exits 1. `assertMuseCliDirPlacement` enforces disjoint roots
-  and forbids passing `os.tmpdir()` itself. The `"serve"` subcommand is required:
-  without it `muse` starts the interactive TUI and exits 0 (`cleanShutdown`) on
-  piped stdio before answering `initialize`.
+  sibling `tmp/` directory (`chmod 0700` is also applied to a pre-existing `tmp/`).
+  Muse Code 1.5.1 refuses to start when `TMPDIR`'s process-lifetime tool-output
+  root (`<TMPDIR>/tbh-process-lifetime-memory-*`) lands **"inside the configured
+  workspace or repository"** — e.g. `workspace=/tmp/ws-*` with `TMPDIR=/tmp` exits
+  1. The workspace is deliberately an empty **non-repository** directory.
+  (`doubt=1`: whether the host also discovers an ancestor `.git` root when
+  defining "repository" — e.g. if `<DATA_DIR>` sits inside a git checkout — is
+  inferred from the binary's error string, not documented in the public SDK;
+  falsifier: a workspace inside a git repository triggers or alters the refusal.)
+  `assertMuseCliDirPlacement` compares **realpaths** (`fs.realpathSync` through
+  the deepest existing ancestor) before `mkdtemp` creates the workspace, so a
+  symlinked `tmp/` pointing into `workspace-*` is rejected without leaving a
+  stray directory, and `os.tmpdir()` itself is forbidden. At startup,
+  `sweepStaleMuseWorkspaces` removes only `workspace-*` directories whose mtime
+  predates the current process (never symlinks, files, `tmp/`, or a live
+  process's workspace). On shutdown, `custom-server.js`'s existing SIGINT/SIGTERM
+  hook calls `closeMuseCliHost()`, and a lazy `process.once("exit")` hook removes
+  the workspace synchronously. The `"serve"` subcommand is required: without it
+  `muse` starts the interactive TUI and exits 0 (`cleanShutdown`) on piped stdio
+  before answering `initialize`.
 - **Usage read (`usage/read`):** `MuseCliHost.readUsage()` (or `readMuseCliUsage()`)
   calls `client.readUsage()` on the shared host — a query, never a model turn.
 - **Sessions:** cached per `connectionId:providerSessionId` (LRU cap 64). Model changes call

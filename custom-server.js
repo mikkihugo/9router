@@ -34,6 +34,9 @@ function startBackgroundTokenRefreshFromCustomServer() {
         } catch {
           /* ignore */
         }
+        import(pathToFileURL(path.join(__dirname, "open-sse", "services", "museCliHost.js")).href)
+          .then((hostMod) => hostMod.closeMuseCliHost())
+          .catch(() => { /* best-effort muse host shutdown */ });
       };
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);

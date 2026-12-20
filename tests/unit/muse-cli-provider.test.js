@@ -54,7 +54,9 @@ const {
   ensureMuseCliHost,
   prepareMuseCliHostDirs,
   assertMuseCliDirPlacement,
+  sweepStaleMuseWorkspaces,
 } = await import("../../open-sse/services/museCliHost.js");
+const { getWritableDataDir } = await import("../../open-sse/utils/writableDataDir.js");
 const { resolveMuseCliModels, clearMuseCliModelCache } = await import("../../open-sse/services/museCliModels.js");
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 const { MUSE_CLI_CONFIG } = await import("../../open-sse/config/runtimeConfig.js");
@@ -382,6 +384,8 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
 
   it("probes models with every restrictive flag, an empty non-CWD workspace, and the shared turn host", async () => {
     const gatewayCwd = process.cwd();
+    const previousTmpdir = process.env.TMPDIR;
+    process.env.TMPDIR = path.join(os.tmpdir(), "parent-tmp-should-be-overridden");
     const { sendUserTurn } = mockSdkSession({
       turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }),
       models: [{ modelId: "muse-spark-1.3", displayLabel: "Muse Spark 1.3" }],
@@ -416,12 +420,16 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(typeof spawnOpts.cwd).toBe("string");
     expect(spawnOpts.cwd).not.toBe(gatewayCwd);
     expect(fs.readdirSync(spawnOpts.cwd)).toEqual([]);
-    // Live host invariant (1.5.1): child TMPDIR must be a dedicated sibling dir,
-    // never os.tmpdir() itself and never inside or above the workspace.
-    expect(typeof spawnOpts.env.TMPDIR).toBe("string");
-    expect(spawnOpts.env.TMPDIR).not.toBe(os.tmpdir());
+    // Live host invariant (1.5.1): child TMPDIR is the exact dedicated sibling
+    // <writableDataDir>/muse-cli/tmp, overriding any parent TMPDIR.
+    const expectedTmp = path.join(getWritableDataDir(), "muse-cli", "tmp");
+    expect(spawnOpts.env.TMPDIR).toBe(expectedTmp);
+    expect(path.dirname(spawnOpts.env.TMPDIR)).toBe(path.dirname(spawnOpts.cwd));
+    expect(spawnOpts.env.TMPDIR).not.toBe(process.env.TMPDIR);
     expect(spawnOpts.env.TMPDIR.startsWith(spawnOpts.cwd + path.sep)).toBe(false);
     expect(spawnOpts.cwd.startsWith(spawnOpts.env.TMPDIR + path.sep)).toBe(false);
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
   });
 
   it("prepares workspace and sibling TMPDIR with disjoint roots and rejects overlapping TMPDIRs", () => {
@@ -440,6 +448,71 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       expect(() => assertMuseCliDirPlacement(workspaceDir, path.dirname(workspaceDir))).toThrow(/outside/i);
       expect(() => assertMuseCliDirPlacement(workspaceDir, os.tmpdir())).toThrow(/outside/i);
       expect(() => assertMuseCliDirPlacement(workspaceDir, path.join(workspaceDir, "tmp"))).toThrow(/outside/i);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("compares realpaths to reject a symlinked TMPDIR inside the workspace before creating a workspace", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-symlink-test-"));
+    try {
+      const hostRoot = path.join(base, "muse-cli");
+      fs.mkdirSync(hostRoot, { recursive: true });
+      const ws = fs.mkdtempSync(path.join(hostRoot, "workspace-"));
+      const symlinkTmp = path.join(hostRoot, "tmp");
+      fs.symlinkSync(ws, symlinkTmp, "dir");
+
+      expect(() => assertMuseCliDirPlacement(ws, symlinkTmp)).toThrow(/outside/i);
+      expect(() => prepareMuseCliHostDirs(base)).toThrow(/outside/i);
+      // Assertion ran before mkdtemp: the only workspace-* left is the fixture.
+      expect(fs.readdirSync(hostRoot).filter((n) => n.startsWith("workspace-"))).toEqual([path.basename(ws)]);
+
+      // A symlinked DATA dir itself is fine: realpaths resolve to disjoint siblings.
+      const realBase = path.join(base, "real-data");
+      const linkBase = path.join(base, "link-data");
+      fs.mkdirSync(realBase);
+      fs.symlinkSync(realBase, linkBase, "dir");
+      const ok = prepareMuseCliHostDirs(linkBase);
+      expect(fs.realpathSync(ok.tmpDir)).toBe(path.join(fs.realpathSync(realBase), "muse-cli", "tmp"));
+      expect(fs.realpathSync(ok.workspaceDir).startsWith(fs.realpathSync(realBase) + path.sep)).toBe(true);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("tightens a pre-existing tmp directory to 0700", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-chmod-test-"));
+    try {
+      const tmpDir = path.join(base, "muse-cli", "tmp");
+      fs.mkdirSync(tmpDir, { recursive: true });
+      fs.chmodSync(tmpDir, 0o755);
+      prepareMuseCliHostDirs(base);
+      expect(fs.statSync(tmpDir).mode & 0o777).toBe(0o700);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("sweeps only stale workspace-* directories at startup, keeping fresh dirs, tmp/, files, and other dirs", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-sweep-test-"));
+    try {
+      const hostRoot = path.join(base, "muse-cli");
+      fs.mkdirSync(hostRoot, { recursive: true });
+      const stale = path.join(hostRoot, "workspace-stale");
+      const fresh = path.join(hostRoot, "workspace-fresh");
+      const other = path.join(hostRoot, "other-dir");
+      const file = path.join(hostRoot, "workspace-notes.txt");
+      for (const d of [stale, fresh, other]) fs.mkdirSync(d);
+      fs.writeFileSync(file, "keep");
+      const hourAgo = new Date(Date.now() - 3600_000);
+      fs.utimesSync(stale, hourAgo, hourAgo);
+
+      sweepStaleMuseWorkspaces(hostRoot);
+
+      expect(fs.existsSync(stale)).toBe(false);
+      expect(fs.existsSync(fresh)).toBe(true);
+      expect(fs.existsSync(other)).toBe(true);
+      expect(fs.existsSync(file)).toBe(true);
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
