@@ -1,14 +1,29 @@
 // Proxy errors from undici or protocol adapters can embed the full proxy URL
 // (http://user:pass@host:port). Server logs and strictProxy errors must never
 // leak those credentials.
+import fs from "node:fs";
 import { inspect } from "node:util";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { undiciFetchMock } = vi.hoisted(() => ({ undiciFetchMock: vi.fn() }));
+const { undiciFetchMock, dnsMockState } = vi.hoisted(() => ({
+  undiciFetchMock: vi.fn(),
+  dnsMockState: { error: null },
+}));
 
 vi.mock("undici", async (importOriginal) => ({
   ...(await importOriginal()),
   fetch: undiciFetchMock,
+}));
+
+vi.mock("dns", async (importOriginal) => ({
+  ...(await importOriginal()),
+  Resolver: class FakeResolver {
+    setServers() {}
+    resolve4(_hostname, callback) {
+      callback(dnsMockState.error, null);
+    }
+  },
 }));
 
 const { proxyAwareFetch, resetDirectDispatchersForTests } = await import("../../open-sse/utils/proxyFetch.js");
@@ -19,6 +34,7 @@ describe("proxyFetch error redaction", () => {
   beforeEach(() => {
     resetDirectDispatchersForTests();
     undiciFetchMock.mockReset();
+    dnsMockState.error = null;
   });
 
   afterEach(() => {
@@ -79,6 +95,53 @@ describe("proxyFetch error redaction", () => {
     expect(inspect(failure, { depth: 6, showHidden: true })).not.toMatch(/alice|s3cr3t/);
     expect([failure.name, failure.code, failure.message])
       .toEqual(["AdapterTunnelError", "ECONNREFUSED", "proxy ***@proxy.internal:3128 refused"]);
+  });
+
+  it("redacts credentials from the DNS resolve failure warning while keeping the DNS error category", async () => {
+    dnsMockState.error = Object.assign(
+      new Error("queryA alice:s3cr3t-dns@resolver.internal ENOTFOUND"),
+      { code: "ENOTFOUND" },
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const directFetch = vi.fn(async () => new Response("bypass-fallback-ok", { status: 200 }));
+
+    const res = await proxyAwareFetch("https://api2.cursor.sh/v1/models", { directFetch });
+
+    expect(res.status).toBe(200);
+    const logged = warn.mock.calls.map((args) => args.join(" ")).join("\n");
+    expect(logged).toContain("[ProxyFetch] DNS resolve failed for api2.cursor.sh:");
+    expect(logged).toContain("ENOTFOUND");
+    expect(logged).not.toContain("alice");
+    expect(logged).not.toContain("s3cr3t-dns");
+    expect(logged).toContain("***@resolver.internal");
+  });
+
+  it("redacts target URL credentials and query from the TLS cert fallback warning while keeping the TLS code", async () => {
+    undiciFetchMock
+      .mockRejectedValueOnce(Object.assign(new Error("self-signed certificate"), { code: "SELF_SIGNED_CERT_IN_CHAIN" }))
+      .mockResolvedValueOnce(new Response("insecure-ok", { status: 200 }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const res = await proxyAwareFetch(
+      "https://alice:s3cr3t-url-pass@api.example.com/v1/models?api_key=query-secret",
+    );
+
+    expect(res.status).toBe(200);
+    expect(undiciFetchMock).toHaveBeenCalledTimes(2);
+    const logged = warn.mock.calls.map((args) => args.join(" ")).join("\n");
+    expect(logged).toContain("TLS cert verification failed (SELF_SIGNED_CERT_IN_CHAIN)");
+    expect(logged).not.toContain("alice");
+    expect(logged).not.toContain("s3cr3t-url-pass");
+    expect(logged).not.toContain("query-secret");
+    expect(logged).toContain("api.example.com");
+  });
+
+  it("statically guards the disabled got-scraping block against raw ${e.message} logging", () => {
+    const source = fs.readFileSync(
+      fileURLToPath(new URL("../../open-sse/utils/proxyFetch.js", import.meta.url)),
+      "utf-8",
+    );
+    expect(source).not.toMatch(/console\.warn\(\x60\[ProxyFetch\] got-scraping[^\n]*\$\{e\.message\}/);
   });
 });
 

@@ -61,7 +61,8 @@ describe("AUDIT-002: API key masking", () => {
     // The 24h path keys buckets by a sha256 digest of the full key: two keys
     // sharing both prefix and suffix must not merge, and raw keys never leave.
     expect(source).toContain("function apiKeyDigest");
-    expect(source).toContain("${apiKeyDigest(r.apiKey)}|${r.model}|${r.provider");
+    expect(source).toContain("digestApiKey(usageBucketKey, r.apiKey)");
+    expect(source).toContain("${apiKeyId}|${r.model}|${r.provider");
     expect(source).not.toContain("${r.apiKey}|${r.model}|${r.provider");
     expect(source).not.toContain("${apiKeyMasked}|${r.model}|${r.provider");
   });
