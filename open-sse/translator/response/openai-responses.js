@@ -7,8 +7,9 @@ import { FORMATS } from "../formats.js";
 import { buildChunk } from "../concerns/chunk.js";
 import { buildUsage } from "../concerns/usage.js";
 import { fallbackToolCallId } from "../concerns/toolCall.js";
+import { fromResponsesTerminalStatus } from "../concerns/finishReason.js";
 import { reasoningDelta, extractReasoningText } from "../concerns/reasoning.js";
-import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK } from "../schema/index.js";
+import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK, RESPONSES_STATUS, RESPONSES_EVENT } from "../schema/index.js";
 
 /**
  * Translate OpenAI chunk to Responses API events
@@ -633,9 +634,9 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     return null;
   }
 
-  // Response completed
-  if (eventType === "response.completed" || eventType === "response.done") {
-    // Extract usage from response.completed event
+  // Response completed (or truncated: response.incomplete carries incomplete_details.reason)
+  if (eventType === RESPONSES_EVENT.COMPLETED || eventType === "response.done" || eventType === RESPONSES_EVENT.INCOMPLETE) {
+    // Extract usage from response.completed / response.incomplete event
     const responseUsage = data.response?.usage;
     if (responseUsage && typeof responseUsage === "object") {
       const inputTokens = responseUsage.input_tokens || responseUsage.prompt_tokens || 0;
@@ -648,7 +649,13 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     }
     
     if (!state.finishReasonSent) {
-      const finishReason = computeFinishReason(state);
+      const finishReason = eventType === RESPONSES_EVENT.INCOMPLETE
+        ? fromResponsesTerminalStatus({
+            status: data.response?.status || RESPONSES_STATUS.INCOMPLETE,
+            incompleteReason: data.response?.incomplete_details?.reason,
+            hasToolCalls: state.toolCallIndex > 0 || Boolean(state.currentToolCallId),
+          })
+        : computeFinishReason(state);
 
       state.finishReasonSent = true;
       state.finishReason = finishReason; // Mark for usage injection in stream.js
