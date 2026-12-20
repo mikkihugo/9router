@@ -911,10 +911,15 @@ function refine(base, catalogProvider, model, provider) {
       }
     }
 
-    const limits = source.getLimits(catalogProvider, model);
-    if (limits) {
-      if (limits.contextWindow > 0) result.contextWindow = limits.contextWindow;
-      if (limits.maxOutput > 0) result.maxOutput = limits.maxOutput;
+    // The CLI-verified Muse table stays authoritative for limits even if a
+    // future muse -> meta PROVIDER_ALIASES entry files models.dev's differing
+    // numbers under the local "muse" id. Modalities and custom caps still apply.
+    if (provider !== "muse") {
+      const limits = source.getLimits(catalogProvider, model);
+      if (limits) {
+        if (limits.contextWindow > 0) result.contextWindow = limits.contextWindow;
+        if (limits.maxOutput > 0) result.maxOutput = limits.maxOutput;
+      }
     }
   }
 
@@ -1008,12 +1013,9 @@ export function getCapabilitiesForModel(provider, model, catalogProvider = provi
   // (listed in the static registry or discovered live). Other providers (e.g.
   // OpenCode's muse-spark-*-free) keep their own pattern/catalog limits.
   if (provider === "muse" && isMuseReasoningModel(baseModel)) {
-    // Never read models.dev's "meta" bucket here: a future muse -> meta
-    // PROVIDER_ALIASES entry must not overwrite the CLI-verified limits with
-    // Meta's differing models.dev numbers (e.g. Ember 1048576/524288). Local
-    // "muse" catalog deltas and custom caps still refine via refine().
-    const museCatalogProvider = catalogProvider === "meta" ? null : catalogProvider;
-    return refine(MUSE_REASONING_CAPABILITIES, museCatalogProvider, model, provider);
+    // refine() applies catalog modalities and custom caps, but keeps the
+    // CLI-verified limits above authoritative over synced catalog limits.
+    return refine(MUSE_REASONING_CAPABILITIES, catalogProvider, model, provider);
   }
 
   // 2. Canonical exact, then catalog overlay so provider-scoped models.dev
