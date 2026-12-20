@@ -46,6 +46,12 @@ function processSSEMessage(msg, state) {
     }
   } else if (eventType === "response.failed") {
     state.status = "failed";
+    state.error = parsed.response?.error || parsed.error || null;
+  } else if (eventType === "error") {
+    state.status = "failed";
+    state.error = parsed.error || (typeof parsed.message === "string"
+      ? { code: parsed.code, message: parsed.message, status: parsed.status }
+      : null);
   }
 }
 
@@ -108,6 +114,7 @@ export async function convertResponsesStreamToJson(stream) {
     created_at: state.created,
     status: state.status || "completed",
     incomplete_details: state.status === "incomplete" ? { reason: state.incompleteReason || null } : null,
+    error: state.status === "failed" ? state.error || null : null,
     output,
     usage: state.usage
   };

@@ -84,19 +84,19 @@ describe("Responses to OpenAI finish_reason mapping (non-stream forced-SSE)", ()
     expect(json.choices[0].finish_reason).toBe("content_filter");
   });
 
-  it("maps failed/unknown Responses status to stop and warns with category only (no content)", async () => {
+  it("maps unknown incomplete reason to stop and warns with category only (no content)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const secretText = "sensitive-assistant-output-do-not-log";
     const json = await runNonStream([
       { event: "response.created", data: { response: { id: "resp_3", status: "in_progress" } } },
       { event: "response.output_item.done", data: { output_index: 0, item: { type: "message", role: "assistant", content: [{ type: "output_text", text: secretText }] } } },
-      { event: "response.failed", data: { response: { id: "resp_3", status: "failed", output: [], usage: TEST_USAGE } } },
+      { event: "response.incomplete", data: { response: { id: "resp_3", status: "incomplete", incomplete_details: { reason: "upstream_pause" }, output: [], usage: TEST_USAGE } } },
     ]);
     expect(json.choices[0].finish_reason).toBe("stop");
     expect(VALID_FINISH_REASONS.has(json.choices[0].finish_reason)).toBe(true);
     expect(warn).toHaveBeenCalled();
     const logged = warn.mock.calls.flat().join(" ");
-    expect(logged).toContain("failed");
+    expect(logged).toContain("upstream_pause");
     expect(logged).not.toContain(secretText);
   });
 

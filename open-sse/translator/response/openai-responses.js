@@ -620,6 +620,8 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
   if (eventType === "response.output_item.done" && (data.item?.type === RESPONSES_ITEM.FUNCTION_CALL || data.item?.type === "custom_tool_call")) {
     const key = data.item?.id || data.item_id;
     const idx = (key && state.respToolChatIndex?.get(key)) ?? Math.max(0, (state.toolCallIndex || 1) - 1);
+    state.respDoneToolIndices ??= new Set();
+    state.respDoneToolIndices.add(idx);
     const fullArgs = data.item?.arguments;
     if (typeof fullArgs === "string" && fullArgs) {
       state.respToolArgsEmitted ??= new Set();
@@ -649,11 +651,14 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     }
     
     if (!state.finishReasonSent) {
+      const completedToolCalls = state.respDoneToolIndices?.size || 0;
+      const startedToolCalls = Math.max(state.toolCallIndex || 0, completedToolCalls);
       const finishReason = eventType === RESPONSES_EVENT.INCOMPLETE
         ? fromResponsesTerminalStatus({
             status: data.response?.status || RESPONSES_STATUS.INCOMPLETE,
             incompleteReason: data.response?.incomplete_details?.reason,
-            hasToolCalls: state.toolCallIndex > 0 || Boolean(state.currentToolCallId),
+            hasToolCalls: completedToolCalls > 0,
+            hasTruncatedToolCall: startedToolCalls > completedToolCalls,
           })
         : computeFinishReason(state);
 
