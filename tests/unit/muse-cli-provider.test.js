@@ -3,6 +3,8 @@
 // routing, translation and stream pipeline with only `@muse-code/sdk` mocked —
 // no `muse` process, no network, no subscription tokens spent.
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { spawnMock, listModelsMock, closeMock, getProviderConnectionsMock } = vi.hoisted(() => ({
@@ -46,7 +48,13 @@ vi.mock("@/lib/localDb", () => ({
 
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const { resolveTransport } = await import("../../open-sse/services/provider.js");
-const { resetMuseCliHostForTests, buildMuseCliChildEnv } = await import("../../open-sse/services/museCliHost.js");
+const {
+  resetMuseCliHostForTests,
+  buildMuseCliChildEnv,
+  ensureMuseCliHost,
+  prepareMuseCliHostDirs,
+  assertMuseCliDirPlacement,
+} = await import("../../open-sse/services/museCliHost.js");
 const { resolveMuseCliModels, clearMuseCliModelCache } = await import("../../open-sse/services/museCliModels.js");
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 const { MUSE_CLI_CONFIG } = await import("../../open-sse/config/runtimeConfig.js");
@@ -402,6 +410,54 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(typeof spawnOpts.cwd).toBe("string");
     expect(spawnOpts.cwd).not.toBe(gatewayCwd);
     expect(fs.readdirSync(spawnOpts.cwd)).toEqual([]);
+    // Live host invariant (1.5.1): child TMPDIR must be a dedicated sibling dir,
+    // never os.tmpdir() itself and never inside or above the workspace.
+    expect(typeof spawnOpts.env.TMPDIR).toBe("string");
+    expect(spawnOpts.env.TMPDIR).not.toBe(os.tmpdir());
+    expect(spawnOpts.env.TMPDIR.startsWith(spawnOpts.cwd + path.sep)).toBe(false);
+    expect(spawnOpts.cwd.startsWith(spawnOpts.env.TMPDIR + path.sep)).toBe(false);
+  });
+
+  it("prepares workspace and sibling TMPDIR with disjoint roots and rejects overlapping TMPDIRs", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-layout-test-"));
+    try {
+      const { workspaceDir, tmpDir } = prepareMuseCliHostDirs(base);
+      expect(workspaceDir.startsWith(base + path.sep)).toBe(true);
+      expect(tmpDir.startsWith(base + path.sep)).toBe(true);
+      expect(tmpDir).not.toBe(os.tmpdir());
+      expect(fs.readdirSync(workspaceDir)).toEqual([]);
+      expect(fs.statSync(tmpDir).isDirectory()).toBe(true);
+      expect(() => assertMuseCliDirPlacement(workspaceDir, tmpDir)).not.toThrow();
+
+      // Live failure on 1.5.1: TMPDIR === /tmp (ancestor of workspace) or
+      // TMPDIR inside the workspace is refused by the host at startup.
+      expect(() => assertMuseCliDirPlacement(workspaceDir, path.dirname(workspaceDir))).toThrow(/outside/i);
+      expect(() => assertMuseCliDirPlacement(workspaceDir, os.tmpdir())).toThrow(/outside/i);
+      expect(() => assertMuseCliDirPlacement(workspaceDir, path.join(workspaceDir, "tmp"))).toThrow(/outside/i);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes readUsage() on the shared host without sending a model turn", async () => {
+    const readUsage = vi.fn(async () => ({
+      usage: { windows: [{ name: "weekly", remainingPercent: 80 }] },
+    }));
+    const { sendUserTurn } = mockSdkSession();
+    spawnMock.mockResolvedValueOnce({
+      startSession: vi.fn(async () => ({ sessionId: "s1", sendUserTurn })),
+      listModels: listModelsMock,
+      readUsage,
+      close: closeMock,
+    });
+
+    const host = await ensureMuseCliHost();
+    const result = await host.readUsage();
+
+    expect(result.usage.windows[0].remainingPercent).toBe(80);
+    expect(readUsage).toHaveBeenCalledTimes(1);
+    expect(sendUserTurn).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(1);
   });
 
   it("bounds a wedged model/list call by catalogTimeoutMs, closes the host, and falls back to static models", async () => {

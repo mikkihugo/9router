@@ -78,9 +78,19 @@ No impersonation, captured client payloads, or tool renaming is used.
 - **Host:** one `muse serve` process per 9router Node process (`open-sse/services/museCliHost.js`),
   spawned lazily and shared by both turns and `model/list` probes (Validate/Test and model
   listing reuse the running host rather than spawning a second ~515 MB CLI process).
-- **Workspace:** a dedicated empty directory created with `fs.mkdtempSync(os.tmpdir() +
-  "/9router-muse-workspace-")` — never a repository, and never the gateway's `process.cwd()` —
-  removed when the host exits.
+- **Workspace & child `TMPDIR`:** placed as disjoint siblings under
+  `<DATA_DIR|~/.9router>/muse-cli/` (via `open-sse/utils/writableDataDir.js`):
+  `workspace-*` (empty, non-repo, removed on host exit) and `tmp/` (`0700`, kept for
+  reuse). `MuseClient.spawn` overrides the child's `TMPDIR`/`TEMP`/`TMP` to that
+  sibling `tmp/` directory. Muse Code 1.5.1 refuses to start when `TMPDIR`'s
+  process-lifetime tool-output root (`<TMPDIR>/tbh-process-lifetime-memory-*`)
+  lands inside the workspace or its ancestor tree — e.g. `workspace=/tmp/ws-*`
+  with `TMPDIR=/tmp` exits 1. `assertMuseCliDirPlacement` enforces disjoint roots
+  and forbids passing `os.tmpdir()` itself. The `"serve"` subcommand is required:
+  without it `muse` starts the interactive TUI and exits 0 (`cleanShutdown`) on
+  piped stdio before answering `initialize`.
+- **Usage read (`usage/read`):** `MuseCliHost.readUsage()` (or `readMuseCliUsage()`)
+  calls `client.readUsage()` on the shared host — a query, never a model turn.
 - **Sessions:** cached per `connectionId:providerSessionId` (LRU cap 64). Model changes call
   `session.setModel({ modelId })`; evicted (LRU), discarded, or host-closed sessions are released
   with `session.leave({ stop: true })` so loaded transcripts and background work do not leak.
