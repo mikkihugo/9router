@@ -20,8 +20,10 @@ afterEach(() => {
 
 describe("Usage stats API key attribution", () => {
   it("keeps API keys with the same masked prefix in separate buckets", async () => {
-    const apiKeyA = "sk-machine-aaaaaa-11111111";
-    const apiKeyB = "sk-machine-bbbbbb-22222222";
+    // Same masked prefix AND suffix ("sk-machi***1111"): buckets must use the
+    // full-key digest, not the display mask, to stay separate.
+    const apiKeyA = "sk-machine-aaaaaa-1111";
+    const apiKeyB = "sk-machine-bbbbbb-1111";
 
     await db.saveRequestUsage({
       provider: "openai",

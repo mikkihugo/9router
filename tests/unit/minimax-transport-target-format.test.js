@@ -210,4 +210,34 @@ describe("MiniMax-M3 multi-transport routing", () => {
     expect(requestBody).not.toHaveProperty("system");
     expect(executeMock.mock.calls[0][0].credentials.runtimeTransport.format).toBe("openai");
   });
+
+  it("keeps MiniMax-M4 on the matching OpenAI transport for OpenAI clients", async () => {
+    const body = {
+      model: "minimax-cn/MiniMax-M4",
+      stream: false,
+      messages: [{ role: "user", content: "Hi" }],
+    };
+    const options = makeOptions(body);
+
+    await handleChatCore({
+      ...options,
+      modelInfo: { provider: "minimax-cn", model: "MiniMax-M4" },
+    });
+
+    expect(translateRequestMock).toHaveBeenCalledWith(
+      "openai",
+      "openai",
+      "MiniMax-M4",
+      expect.any(Object),
+      false,
+      expect.any(Object),
+      "minimax-cn",
+      expect.any(Object),
+      expect.anything(),
+      "test-connection",
+      null,
+    );
+    expect(executeMock.mock.calls[0][0].credentials.runtimeTransport.format).toBe("openai");
+  });
+
 });

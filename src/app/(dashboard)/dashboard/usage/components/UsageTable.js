@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, Fragment } from "react";
 import PropTypes from "prop-types";
 import Card from "@/shared/components/Card";
 import Badge from "@/shared/components/Badge";
+import { USAGE_VALUE_COLUMNS } from "@/shared/utils/usageGrouping";
 
 const fmt = (n) => new Intl.NumberFormat().format(n || 0);
 const fmtCost = (n) => `$${(n || 0).toFixed(2)}`;
@@ -66,7 +67,7 @@ function ValueCells({ item, viewMode, isSummary = false }) {
         {isSummary && item.outputCost === undefined ? "—" : fmtCost(item.outputCost)}
       </td>
       <td className={`${CELL} text-right`}>
-        <span className="inline-flex items-center rounded-full border border-primary/15 bg-primary/10 px-2.5 py-0.5 text-[13px] font-semibold text-primary">
+        <span className="text-[13px] font-semibold text-warning">
           {fmtCost(item.totalCost || item.cost)}
         </span>
       </td>
@@ -141,22 +142,7 @@ export default function UsageTable({
     });
   }, []);
 
-  const valueColumns = useMemo(() => {
-    if (viewMode === "tokens") {
-      return [
-        { field: "promptTokens", label: "Input" },
-        { field: "cachedTokens", label: "Cached" },
-        { field: "completionTokens", label: "Output" },
-        { field: "totalTokens", label: "Total" },
-      ];
-    }
-    return [
-      { field: "promptTokens", label: "Input" },
-      { field: "cachedCost", label: "Cached" },
-      { field: "completionTokens", label: "Output" },
-      { field: "cost", label: "Total" },
-    ];
-  }, [viewMode]);
+  const valueColumns = viewMode === "tokens" ? USAGE_VALUE_COLUMNS.tokens : USAGE_VALUE_COLUMNS.costs;
 
   const totalColSpan = columns.length + valueColumns.length;
 
@@ -223,23 +209,23 @@ export default function UsageTable({
           </thead>
           <tbody className="divide-y divide-border-subtle">
             {groupedData.map((group) => (
-              <Fragment key={group.groupKey}>
+              <Fragment key={group.groupId ?? group.groupKey}>
                 {/* Group summary row */}
                 <tr
                   className="group-summary cursor-pointer transition-colors hover:bg-white/40 dark:hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   tabIndex={0}
-                  aria-expanded={expanded.has(group.groupKey)}
-                  onClick={() => toggleGroup(group.groupKey)}
+                  aria-expanded={expanded.has(group.groupId ?? group.groupKey)}
+                  onClick={() => toggleGroup(group.groupId ?? group.groupKey)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      toggleGroup(group.groupKey);
+                      toggleGroup(group.groupId ?? group.groupKey);
                     }
                   }}
                 >
                   <td className="px-3 py-2.5">
                     <div className="flex items-center gap-2">
-                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full lg-inset transition-transform ${expanded.has(group.groupKey) ? "rotate-90" : ""}`}>
+                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full lg-inset transition-transform ${expanded.has(group.groupId ?? group.groupKey) ? "rotate-90" : ""}`}>
                         <span className="material-symbols-outlined text-[15px] leading-none text-text-muted">
                           chevron_right
                         </span>
@@ -256,7 +242,7 @@ export default function UsageTable({
                   <ValueCells item={group.summary} viewMode={viewMode} isSummary />
                 </tr>
                 {/* Detail rows */}
-                {expanded.has(group.groupKey) && group.items.map((item) => (
+                {expanded.has(group.groupId ?? group.groupKey) && group.items.map((item) => (
                   <tr
                     key={`detail-${item.key}`}
                     className="group-detail transition-colors hover:bg-white/25 dark:hover:bg-white/[0.03] [&>td:first-child]:pl-11"

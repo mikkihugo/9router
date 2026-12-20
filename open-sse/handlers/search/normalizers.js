@@ -283,6 +283,20 @@ function normalizeOllamaSearch(data, _query, _searchType) {
   return { results, totalResults: results.length };
 }
 
+function normalizeMinimaxSearch(data, _query, _searchType) {
+  const now = new Date().toISOString();
+  const items = Array.isArray(data?.organic) ? data.organic : [];
+  const results = items.map((item, idx) =>
+    makeResult("minimax", {
+      title: item.title,
+      url: item.link || item.url,
+      snippet: item.snippet || "",
+      published_at: item.date || null,
+    }, idx, now)
+  );
+  return { results, totalResults: results.length };
+}
+
 function normalizeGlmSearch(data, _query, _searchType) {
   const now = new Date().toISOString();
   // MCP envelope: { result: { content: [{ type: "text", text: "<json>" }] } }
@@ -323,8 +337,43 @@ const NORMALIZERS = {
   "xquik": normalizeXquik,
   "tinyfish": normalizeTinyfish,
   "ollama-search": normalizeOllamaSearch,
+  "minimax": normalizeMinimaxSearch,
   "glm": normalizeGlmSearch,
 };
+
+// MiniMax answers HTTP 200 and reports failures in base_resp; without this a
+// rejected key or an exhausted plan looks like an empty successful search.
+const MINIMAX_PLAN_LIMIT_CODE = 2067;
+const MINIMAX_BODY_ERROR_STATUS = { 2049: 401, [MINIMAX_PLAN_LIMIT_CODE]: 429 };
+// MiniMax words 2067 "usage limit reached and credit auto consumption is off". The
+// chat path says "Token Plan usage limit"; use that wording so the account-wide
+// plan-limit lock (errorConfig.js) and its early release (minimaxQuotaRecovery.js)
+// treat an exhausted plan the same whichever endpoint reported it.
+const MINIMAX_PLAN_LIMIT_PREFIX = "Token Plan usage limit: ";
+const BODY_ERROR_FALLBACK_STATUS = 502;
+
+/**
+ * Failure that a provider reports inside an HTTP 200 body, or null.
+ * @returns {{status:number, message:string}|null}
+ */
+export function extractSearchBodyError(providerId, data) {
+  if (providerId !== "minimax") return null;
+  const code = data?.base_resp?.status_code;
+  if (Number.isInteger(code) && code !== 0) {
+    const prefix = code === MINIMAX_PLAN_LIMIT_CODE ? MINIMAX_PLAN_LIMIT_PREFIX : "";
+    return {
+      status: MINIMAX_BODY_ERROR_STATUS[code] || BODY_ERROR_FALLBACK_STATUS,
+      message: `${prefix}${data.base_resp.status_msg || "error"} (code ${code})`,
+    };
+  }
+  // A 200 body without an organic array is not a search result: fail so the
+  // combo falls back instead of returning an empty success. An empty array is a
+  // genuine empty result.
+  if (!Array.isArray(data?.organic)) {
+    return { status: BODY_ERROR_FALLBACK_STATUS, message: "malformed response (no organic results array)" };
+  }
+  return null;
+}
 
 /**
  * Dispatch to the appropriate normalizer based on providerId.

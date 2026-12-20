@@ -1,6 +1,6 @@
 {
   "name": "9router-app",
-  "version": "0.6.1",
+  "version": "0.6.3",
   "description": "9Router web dashboard",
   "private": true,
   "engines": {
@@ -16,6 +16,7 @@
     "dev:bun": "bun --bun next dev --webpack --port 20127",
     "build:bun": "bun --bun next build --webpack",
     "start:bun": "bun ./.next/standalone/custom-server.js",
+    "icons:subset": "node scripts/build-icon-font.mjs",
     "cli:pack": "npm --prefix cli run pack:cli",
     "cli:publish": "npm --prefix cli run publish:cli"
   },
@@ -53,19 +54,24 @@
   },
   "optionalDependencies": {
     "@aws-sdk/credential-providers": "^3.1135.0",
+    "@muse-code/sdk": "1.5.1",
     "ajv": "^8.17.1",
     "better-sqlite3": "^12.6.2",
     "ws": "^8.23.2"
   },
   "comment_better_sqlite3": "kept in optionalDependencies so npm install doesn't fail on systems without build tools — sql.js is used as fallback at runtime",
   "comment_aws_sdk_credential_providers": "kept in optionalDependencies (npm still installs these by default) and imported lazily in shared/awsCredentials.js — only AWS Bedrock connections using profile/SSO mode need it; static accessKeyId/secretAccessKey connections never load it",
+  "comment_muse_code_sdk": "pinned to the Muse Code CLI version in lockstep; kept in optionalDependencies and imported lazily in open-sse/services/museCli.js — only muse connections using authMode 'muse-cli' load it",
   "comment_playwright_core": "devDependency only (keeps end-user installs small); open-sse/services/lazyRuntime.js downloads it + wreq-js on first use into <DATA_DIR>/runtime. playwright-core ships no browser binaries (run `npx playwright-core install chromium` or point OBSCURA_CDP_ENDPOINT/cloakbrowser at a stealth engine)",
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.18",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "fontverter": "^2.0.0",
+    "harfbuzzjs": "^1.6.1",
     "playwright-core": "^1.62.1",
     "postcss": "^8.5.6",
+    "subset-font": "^2.10.0",
     "tailwindcss": "^4",
     "wreq-js": "^3.3.0"
   },

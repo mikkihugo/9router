@@ -2,13 +2,31 @@ import REGISTRY from "../providers/registry/index.js";
 // PROVIDER_MODELS now built from providers/registry (transport + models co-located)
 import { PROVIDER_MODELS } from "../providers/index.js";
 import { modelQuotaFamily, modelStrip, modelTargetFormat, modelSupportedFormats, modelParams, normalizeModelId } from "../providers/models/schema.js";
-import { CODEX_REVIEW_SUFFIX, isMuseSparkModel, opencodeFamilyFormats } from "../providers/models/helpers.js";
+import { CODEX_REVIEW_SUFFIX, isMuseSparkModel, opencodeFamilyFormats, xaiFamilyFormats } from "../providers/models/helpers.js";
 import { FORMATS } from "../translator/formats.js";
 export { PROVIDER_MODELS };
 
 // OpenCode providers sharing the endpoint-family fallback for unknown model ids
 const isOpenCodeAlias = (aliasOrId) => !aliasOrId || ["oc", "opencode", "ocg", "opencode-go", "ocz", "opencode-zen"].includes(aliasOrId);
 
+// xAI: the multi-agent family is Responses-only for every spelling it
+// advertises, so the curated entry alone (one dated id) is not enough.
+const isXaiAlias = (aliasOrId) => aliasOrId === "xai";
+
+// Provider-wide wire-format default (registry `defaultTargetFormat`): a model the
+// registry does not list — a live-catalog id, a user-added id — inherits it
+// instead of the incoming client format. muse declares it: Meta answers 403
+// client_attestation_denied on Chat Completions for subscription keys, so every
+// muse id rides /responses. Keyed by provider alias, never by a model-id prefix,
+// so a sibling provider's "muse-*" id (muse-web) is untouched.
+const PROVIDER_DEFAULT_TARGET_FORMAT = Object.fromEntries(
+  REGISTRY.filter(entry => entry.defaultTargetFormat).map(entry => [entry.alias || entry.id, entry.defaultTargetFormat])
+);
+
+function providerDefaultFormats(aliasOrId) {
+  const format = PROVIDER_DEFAULT_TARGET_FORMAT[aliasOrId];
+  return format ? { targetFormat: format, supportedFormats: [format] } : null;
+}
 
 // Helper functions
 export function getProviderModels(aliasOrId) {
@@ -61,10 +79,13 @@ export function getModelTargetFormat(aliasOrId, modelId) {
   const models = PROVIDER_MODELS[aliasOrId];
   if (!models) return null;
   const found = findModel(models, modelId, aliasOrId);
-  if (found) return modelTargetFormat(found);
+  if (found) return modelTargetFormat(found) || providerDefaultFormats(aliasOrId)?.targetFormat || null;
   // Family fallback keeps modelsFetcher/passthrough ids on their endpoint lane
   if (isOpenCodeAlias(aliasOrId)) return opencodeFamilyFormats(modelId)?.targetFormat || null;
-  return null;
+  // xAI: the multi-agent family id and its aliases ride the Responses lane
+  if (isXaiAlias(aliasOrId)) return xaiFamilyFormats(modelId)?.targetFormat || null;
+  // Provider-wide default for ids the registry does not list (muse)
+  return providerDefaultFormats(aliasOrId)?.targetFormat || null;
 }
 
 // Declared upstream formats for a model (registry `supportedFormats`). Drives the
@@ -75,9 +96,12 @@ export function getModelSupportedFormats(aliasOrId, modelId) {
   const models = PROVIDER_MODELS[aliasOrId];
   if (!models) return null;
   const found = findModel(models, modelId, aliasOrId);
-  if (found) return modelSupportedFormats(found);
+  if (found) return modelSupportedFormats(found) || providerDefaultFormats(aliasOrId)?.supportedFormats || null;
   if (isOpenCodeAlias(aliasOrId)) return opencodeFamilyFormats(modelId)?.supportedFormats || [FORMATS.OPENAI];
-  return null;
+  // xAI: the multi-agent family id and its aliases never take the chat lane
+  if (isXaiAlias(aliasOrId)) return xaiFamilyFormats(modelId)?.supportedFormats || null;
+  // Provider-wide default for ids the registry does not list (muse)
+  return providerDefaultFormats(aliasOrId)?.supportedFormats || null;
 }
 
 export function getModelType(aliasOrId, modelId) {

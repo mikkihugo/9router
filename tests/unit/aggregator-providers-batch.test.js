@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -94,27 +94,66 @@ describe("provider icons", () => {
   });
 });
 
-describe("authenticated model discovery", () => {
-  const ROUTE = join(
-    dirname(fileURLToPath(import.meta.url)), "..", "..",
-    "src", "app", "api", "providers", "[id]", "models", "route.js"
-  );
-  const source = readFileSync(ROUTE, "utf8");
+const { getConnectionMock, resolveProxyMock, proxyFetchMock } = vi.hoisted(() => ({
+  getConnectionMock: vi.fn(),
+  resolveProxyMock: vi.fn(async () => ({ source: "none" })),
+  proxyFetchMock: vi.fn(),
+}));
 
-  it("registers every batch provider in the /models resolver", () => {
-    // Without an entry here the route answers
-    // 400 "Provider X does not support models listing" and live discovery
-    // silently fails once a key is saved.
-    for (const p of BATCH.map((x) => x.id)) {
-      expect(source).toContain(`${p}: createOpenAIModelsConfig(`);
-    }
+vi.mock("@/models", () => ({ getProviderConnectionById: getConnectionMock }));
+vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: resolveProxyMock }));
+vi.mock("../../open-sse/utils/proxyFetch.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  proxyAwareFetch: proxyFetchMock,
+}));
+
+const { GET: getProviderModels } = await import("../../src/app/api/providers/[id]/models/route.js");
+const { KEYED_OPENAI_MODELS_URL_BY_PROVIDER, clearKeyedOpenAiModelCache } = await import("../../open-sse/services/keyedOpenAiModels.js");
+
+describe("authenticated model discovery", () => {
+  beforeEach(() => {
+    clearKeyedOpenAiModelCache();
+    resolveProxyMock.mockResolvedValue({ source: "none" });
+    proxyFetchMock.mockImplementation((url, options) => globalThis.fetch(url, options));
   });
 
-  it("points each entry at that provider's own /models URL", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  // Behavioural contract: without a working resolver entry the route answers
+  // 400 "Provider X does not support models listing" and live discovery fails.
+  it.each(BATCH.map((p) => [p.id, p]))("resolves $id live models through the /models route", async (_id, p) => {
+    const liveId = `${p.id}-live-chat-1`;
+    getConnectionMock.mockResolvedValue({
+      id: `conn-${p.id}`,
+      provider: p.id,
+      apiKey: `fixture-key-${p.id}`,
+      isActive: true,
+    });
+    const fetchMock = vi.fn(async () => Response.json({ data: [{ id: liveId }] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await getProviderModels(new Request(`http://localhost/api/providers/conn-${p.id}/models`), {
+      params: Promise.resolve({ id: `conn-${p.id}` }),
+    });
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.models.some((m) => m.id === liveId)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(p.modelsUrl, expect.any(Object));
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.headers.Authorization).toBe(`Bearer fixture-key-${p.id}`);
+  });
+
+  it("registers agnes through the shared keyed OpenAI listing config", () => {
     for (const p of BATCH) {
-      const line = source.split("\n").find((l) => l.trim().startsWith(`${p.id}: createOpenAIModelsConfig(`));
-      expect(line, `no models entry for ${p.id}`).toBeTruthy();
-      expect(line).toContain(p.modelsUrl);
+      if (p.id === "agnes") {
+        expect(KEYED_OPENAI_MODELS_URL_BY_PROVIDER[p.id]).toBe(p.modelsUrl);
+      } else {
+        expect(KEYED_OPENAI_MODELS_URL_BY_PROVIDER[p.id]).toBeUndefined();
+      }
     }
   });
 });

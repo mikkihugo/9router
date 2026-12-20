@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -52,15 +53,75 @@ describe("AUDIT-002: API key masking", () => {
     expect(livePath.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("byApiKey object keys should use masked key, not raw key", () => {
+  it("byApiKey object keys should use a non-reversible key digest, not raw or masked keys", () => {
     const source = fs.readFileSync(
       path.resolve(REPO_ROOT, "src/lib/db/repos/usageRepo.js"),
       "utf-8"
     );
-    // The 24h path should use apiKeyMasked in the akKey template
-    expect(source).toContain("${apiKeyMasked}|${r.model}|${r.provider");
-    // Should NOT use raw r.apiKey in the key
+    // The 24h path keys buckets by a sha256 digest of the full key: two keys
+    // sharing both prefix and suffix must not merge, and raw keys never leave.
+    expect(source).toContain("function apiKeyDigest");
+    expect(source).toContain("${apiKeyDigest(r.apiKey)}|${r.model}|${r.provider");
     expect(source).not.toContain("${r.apiKey}|${r.model}|${r.provider");
+    expect(source).not.toContain("${apiKeyMasked}|${r.model}|${r.provider");
+  });
+
+  describe("runtime usage API responses (GHSA-vjc7)", () => {
+    let tempDir;
+
+    beforeEach(async () => {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-sec-audit-"));
+      process.env.DATA_DIR = tempDir;
+      vi.resetModules();
+      const db = await import("../../src/lib/db/index.js");
+      await db.initDb();
+    });
+
+    afterEach(() => {
+      delete process.env.DATA_DIR;
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it("keeps same-prefix AND same-suffix keys in separate buckets without exposing raw keys", async () => {
+      const db = await import("../../src/lib/db/index.js");
+      const { buildUsageGroups } = await import("../../src/shared/utils/usageGrouping.js");
+      // Identical first 8 ("sk-machi") and last 4 ("1111") chars: maskApiKey
+      // collides on these two keys, so only a full-key digest separates them.
+      const rawKeyA = "sk-machine-aaaaaa-1111";
+      const rawKeyB = "sk-machine-bbbbbb-1111";
+
+      for (const [apiKey, prompt] of [[rawKeyA, 10], [rawKeyB, 20]]) {
+        await db.saveRequestUsage({
+          provider: "openai",
+          model: "gpt-4",
+          connectionId: "c1",
+          apiKey,
+          tokens: { prompt_tokens: prompt, completion_tokens: 5 },
+          endpoint: "/v1/chat",
+          status: "ok",
+        });
+      }
+
+      for (const period of ["24h", "7d", "all"]) {
+        const stats = await db.getUsageStats(period);
+        const serialized = JSON.stringify(stats);
+        expect(serialized).not.toContain(rawKeyA);
+        expect(serialized).not.toContain(rawKeyB);
+        expect(serialized).not.toContain("aaaaaa");
+        expect(serialized).not.toContain("bbbbbb");
+
+        expect(Object.keys(stats.byApiKey)).toHaveLength(2);
+        const entries = Object.values(stats.byApiKey);
+        expect(entries.every((e) => e.apiKeyMasked === "sk-machi***1111" && !e.apiKey)).toBe(true);
+        expect(entries.map((e) => e.promptTokens).sort((a, b) => a - b)).toEqual([10, 20]);
+        // Dashboard grouping still renders the masked key label without leaking.
+        const groups = buildUsageGroups(stats.byApiKey, {}, "totalTokens", "desc", "keyName");
+        expect(groups.map((g) => g.summary.promptTokens).sort((a, b) => a - b)).toEqual([10, 20]);
+        expect(JSON.stringify(groups)).not.toContain("aaaaaa");
+      }
+
+      expect(JSON.stringify(await db.getUsageHistory())).not.toContain(rawKeyA);
+    });
   });
 });
 

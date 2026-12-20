@@ -2,6 +2,7 @@ import { FORMATS } from "./formats.js";
 import { ensureToolCallIds, fixMissingToolResponses } from "./concerns/toolCall.js";
 import { prepareClaudeRequest, ensureTrailingUserTurn } from "./formats/claude.js";
 import { cloakClaudeTools, decloakStreamChunk } from "../utils/claudeCloaking.js";
+import { prefixResponsesToolNames } from "./concerns/toolNamePrefix.js";
 import { restoreToolNames } from "../utils/opencodeFingerprint.js";
 import { filterToOpenAIFormat } from "./formats/openai.js";
 import { normalizeThinkingConfig } from "../services/provider.js";
@@ -165,6 +166,18 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
       if (toolNameMap?.size > 0) {
         result._toolNameMap = toolNameMap;
       }
+    }
+  }
+
+  // Provider wire tool-name alias (Muse Code OAuth subscription keys on the
+  // Responses wire): only reserved builtin names are aliased. Pay-as-you-go
+  // keys (apiKey without accessToken) are exempt.
+  const toolNamePrefix = PROVIDERS[provider]?.quirks?.toolNamePrefix;
+  if (toolNamePrefix && targetFormat === FORMATS.OPENAI_RESPONSES && credentials?.accessToken && !credentials?.apiKey) {
+    const prefixed = prefixResponsesToolNames(result, toolNamePrefix);
+    result = prefixed.body;
+    if (prefixed.toolNameMap?.size > 0) {
+      result._toolNameMap = prefixed.toolNameMap;
     }
   }
 

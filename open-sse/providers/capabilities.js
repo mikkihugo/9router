@@ -206,7 +206,7 @@ export const MODEL_CAPABILITIES = {
   // Kimi Code's official ids omit the "kimi-" platform prefix.
   "k3.1-pro":          { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 131072 },
   "k3.1-pro-highspeed": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 131072 },
-  "kimi-for-coding":   { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 262144, maxOutput: 65536 },
+  "kimi-for-coding":   { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 65536 },
   "kimi-for-coding-highspeed": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 262144, maxOutput: 65536 },
   "kimi-k2.7-code":    { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 262144, maxOutput: 65536 },
   "kimi-k2.7-code-highspeed": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 262144, maxOutput: 65536 },
@@ -450,11 +450,9 @@ export const PROVIDER_CAPABILITIES = {
   },
   // Ollama Cloud — the generic *deepseek-v4* pattern misses the vision badge
   // the library page publishes for this model (text+image in, 1M context).
-  // ponytail: thinkingFormat stays "deepseek" to preserve today's body shape;
-  // Ollama's native toggle is the top-level `think` field (bool or
-  // low/medium/high/max), which no format in thinkingUnified.js emits yet —
-  // openai-to-ollama.js drops it. Wire a "think" format when thinking on
-  // Ollama Cloud is actually needed.
+  // thinkingFormat "deepseek" applies on the OpenAI-shaped lanes only: on the native
+  // Ollama wire (target format "ollama") thinkingUnified.js writes Ollama's own
+  // top-level `think` field instead, whatever the model's thinkingFormat.
   "ollama": {
     "deepseek-v4.1-flash:cloud": { vision: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1000000, maxOutput: 384000 },
   },
@@ -846,7 +844,12 @@ export function setCatalogSource(source) {
   if (typeof globalThis !== "undefined") globalThis.__9rCatalogSource = source;
 }
 
-function getCatalogSource() {
+/**
+ * The installed catalog reader, or null when none is.
+ * @returns {{ getModalities: (provider: string, model: string) => object|null,
+ *             getLimits: (provider: string, model: string) => object|null } | null} source
+ */
+export function getCatalogSource() {
   if (typeof globalThis === "undefined") return catalogSource;
   return globalThis.__9rCatalogSource || null;
 }
