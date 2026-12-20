@@ -9,7 +9,7 @@ import {
   isFreshSocketReplayEnabled,
 } from "../config/runtimeConfig.js";
 import { dbg } from "./debugLog.js";
-import { redactUrlCredentials } from "./describeFailure.js";
+import { redactUrlCredentials, toCredentialFreeError } from "./describeFailure.js";
 import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersion.js";
 
 const CLAUDE_UA_PROBE = /claude-cli\/\d/;
@@ -527,7 +527,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${redactUrlCredentials(err?.message)}`);
       }
-      throw err;
+      throw toCredentialFreeError(err);
     }
   }
 

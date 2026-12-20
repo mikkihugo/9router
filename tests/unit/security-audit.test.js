@@ -116,7 +116,7 @@ describe("AUDIT-002: API key masking", () => {
         expect(entries.map((e) => e.promptTokens).sort((a, b) => a - b)).toEqual([10, 20]);
         // Dashboard grouping still renders the masked key label without leaking.
         const groups = buildUsageGroups(stats.byApiKey, {}, "totalTokens", "desc", "keyName");
-        expect(groups.length).toBeGreaterThanOrEqual(1);
+        expect(groups.map((g) => g.summary.promptTokens).sort((a, b) => a - b)).toEqual([10, 20]);
         expect(JSON.stringify(groups)).not.toContain("aaaaaa");
       }
 
