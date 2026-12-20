@@ -67,13 +67,19 @@ const PATTERN_THINKING = [
   { provider: "codex", pattern: "*gpt-5.6-luna*", levels: CODEX_GPT_5_6_LEVELS },
   { pattern: "*codex*", levels: ["low", "medium", "high", "xhigh"] }, // codex cannot disable thinking
   // Provider-scoped to Meta's "muse" lane: OpenCode's muse-spark seats keep the
-  // generic openai set (no "max"). Only the verified max-capable ids get "max";
-  // the trailing muse glob defaults Spark 1.1/1.2 and unknown ids to xhigh.
-  { provider: "muse", pattern: "*muse-wonder-1.0*", levels: MUSE_MAX_EFFORT_LEVELS },
-  { provider: "muse", pattern: "*muse-wonder-full-1.0*", levels: MUSE_MAX_EFFORT_LEVELS },
-  { provider: "muse", pattern: "*muse-ember-1.0*", levels: MUSE_MAX_EFFORT_LEVELS },
-  { provider: "muse", pattern: "*muse-ember-1.1*", levels: MUSE_MAX_EFFORT_LEVELS },
-  { provider: "muse", pattern: "*muse-spark-1.3*", levels: MUSE_MAX_EFFORT_LEVELS },
+  // generic openai set (no "max"). Exact id (+ optional -contributor) patterns
+  // only, so lookalikes (muse-spark-1.30, muse-wonder-1.0-mini) and the trailing
+  // muse glob fall to xhigh.
+  { provider: "muse", pattern: "muse-wonder-1.0", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-wonder-1.0-contributor", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-wonder-full-1.0", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-wonder-full-1.0-contributor", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-ember-1.0", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-ember-1.0-contributor", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-ember-1.1", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-ember-1.1-contributor", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-spark-1.3", levels: MUSE_MAX_EFFORT_LEVELS },
+  { provider: "muse", pattern: "muse-spark-1.3-contributor", levels: MUSE_MAX_EFFORT_LEVELS },
   { provider: "muse", pattern: "*muse-*", levels: MUSE_XHIGH_EFFORT_LEVELS },
   // OpenCode Free (oc) MiMo rides the same OpenRouter-backed route as the rest of
   // that lane and takes the full OpenAI effort enum verbatim (probed live: all
@@ -142,7 +148,7 @@ export function getThinkingLevels(provider, model) {
     ? getProviderModels("cx").find((entry) => entry.id === baseId)?.thinkingLevels
     : null;
   const hit = PATTERN_THINKING.find((entry) =>
-    (!entry.provider || entry.provider === normalizedProvider) && matchPattern(entry.pattern, model)
+    (!entry.provider || entry.provider === normalizedProvider) && matchPattern(entry.pattern, baseId)
   );
   let levels = modelLevels || hit?.levels
     || (isOpenAICompatibleNode(normalizedProvider) && OPENAI_MAX_EFFORT_MODEL.test(baseId) ? CODEX_GPT_5_6_LEVELS : null)

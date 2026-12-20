@@ -45,6 +45,7 @@ const {
   setCustomCapsSource,
 } = await import("../../open-sse/providers/capabilities.js");
 const { getThinkingLevels } = await import("../../open-sse/providers/thinkingLevels.js");
+const { build: buildCatalog, PROVIDER_ALIASES } = await import("../../src/lib/modelCatalog/sync.js");
 const { MUSE_MODELS_URL, clearMuseModelCache, resolveMuseModels } = await import("../../open-sse/services/museModels.js");
 const { clearMuseCliModelCache, resolveMuseCliModels } = await import("../../open-sse/services/museCliModels.js");
 const { resetMuseCliHostForTests } = await import("../../open-sse/services/museCliHost.js");
@@ -206,14 +207,17 @@ describe("Muse reasoning token limits", () => {
     expect(getCapabilitiesForModel("opencode", "muse-spark-1.3-contributor-free")).toMatchObject(opencodeLimits);
   });
 
-  it("test_capabilities_when_muse_catalog_limits_synced_applies_refine_overlay", () => {
+  it("test_capabilities_when_muse_catalog_limits_synced_keeps_cli_limits_and_applies_modalities", () => {
     const syncedLimits = { contextWindow: 1048576, maxOutput: 524288 };
     setCatalogSource({
-      getModalities: () => null,
+      getModalities: () => ({ pdf: true }),
       getLimits: (provider, model) => (provider === "muse" && model === "muse-ember-1.1" ? syncedLimits : null),
     });
     try {
-      expect(getCapabilitiesForModel("muse", "muse-ember-1.1")).toMatchObject(syncedLimits);
+      expect(getCapabilitiesForModel("muse", "muse-ember-1.1")).toMatchObject({
+        ...EXPECTED_LIMITS,
+        pdf: true,
+      });
       expect(getCapabilitiesForModel("muse", "muse-spark-1.3")).toMatchObject(EXPECTED_LIMITS);
     } finally {
       setCatalogSource(null);
@@ -270,23 +274,46 @@ describe("Muse reasoning token limits", () => {
     expect(getThinkingLevels("muse", "muse-wonder-2.0-contributor")).toEqual(xhighTiers);
     expect(getThinkingLevels("muse", "muse-spark-1.4")).toEqual(xhighTiers);
     expect(getThinkingLevels("muse", "muse-ember-2.0")).toEqual(xhighTiers);
-    for (const id of ["muse-wonder-1.0-contributor", "muse-wonder-full-1.0", "muse-ember-1.1", "muse-spark-1.3-contributor"]) {
+    for (const id of ["muse-spark-1.30", "muse-wonder-1.0-mini", "muse-ember-1.10"]) {
+      expect(getThinkingLevels("muse", id)).toEqual(xhighTiers);
+    }
+    for (const id of ["muse-wonder-1.0-contributor", "muse-wonder-full-1.0", "muse-ember-1.1", "muse-spark-1.3-contributor", "muse-spark-1.3-contributor(xhigh)"]) {
       expect(getThinkingLevels("muse", id)).toContain("max");
     }
   });
 
-  it("test_capabilities_when_meta_catalog_bucket_queried_keeps_cli_catalog_limits", () => {
-    // Guard against a future muse -> meta PROVIDER_ALIASES entry: models.dev's
-    // meta bucket carries different limits (e.g. Ember 1048576/524288) and must
-    // not overwrite the CLI-verified 1007997/128000.
+  it("test_capabilities_when_muse_aliased_to_meta_in_sync_keeps_cli_catalog_limits", () => {
+    // Simulate a future muse -> meta PROVIDER_ALIASES entry syncing models.dev:
+    // sync.js files the meta limit delta under the local "muse" provider id, and
+    // the 2-arg production lookup must still keep the CLI-verified limits.
+    PROVIDER_ALIASES.muse = "meta";
+    let synced;
+    try {
+      synced = buildCatalog({
+        meta: {
+          models: {
+            "muse-ember-1.1": {
+              modalities: { input: ["text", "image"] },
+              limit: { context: 1048576, output: 524288 },
+            },
+          },
+        },
+      }, [{
+        provider: "muse",
+        model: "muse-ember-1.1",
+        current: { contextWindow: 1007997, maxOutput: 128000 },
+      }]);
+    } finally {
+      delete PROVIDER_ALIASES.muse;
+    }
+    expect(synced.providers.muse?.["muse-ember-1.1"]).toEqual({ maxOutput: 524288 });
+
     setCatalogSource({
       getModalities: () => null,
-      getLimits: (provider) => (provider === "meta" ? { contextWindow: 1048576, maxOutput: 524288 } : null),
+      getLimits: (provider, model) => synced.providers[provider]?.[model] || null,
     });
     try {
-      for (const id of ["muse-ember-1.1", "muse-wonder-1.0", "muse-spark-1.3"]) {
-        expect(getCapabilitiesForModel("muse", id, "meta")).toMatchObject(EXPECTED_LIMITS);
-      }
+      expect(getCapabilitiesForModel("muse", "muse-ember-1.1")).toMatchObject(EXPECTED_LIMITS);
     } finally {
       setCatalogSource(null);
     }
