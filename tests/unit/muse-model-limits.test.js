@@ -9,11 +9,12 @@
 // or SDK listing does not.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { spawnMock, listModelsMock, closeMock, getProviderConnectionsMock, proxyAwareFetchMock } = vi.hoisted(() => ({
+const { spawnMock, listModelsMock, closeMock, getProviderConnectionsMock, getCombosMock, proxyAwareFetchMock } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
   listModelsMock: vi.fn(),
   closeMock: vi.fn(),
   getProviderConnectionsMock: vi.fn(async () => []),
+  getCombosMock: vi.fn(async () => []),
   proxyAwareFetchMock: vi.fn(),
 }));
 
@@ -22,7 +23,7 @@ vi.mock("@muse-code/sdk", () => ({
 }));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: getProviderConnectionsMock,
-  getCombos: vi.fn(async () => []),
+  getCombos: getCombosMock,
   getCustomModels: vi.fn(async () => []),
   getModelAliases: vi.fn(async () => ({})),
 }));
@@ -37,7 +38,13 @@ vi.mock("../../open-sse/utils/proxyFetch.js", async (importOriginal) => ({
   proxyAwareFetch: proxyAwareFetchMock,
 }));
 
-const { getCapabilitiesForModel } = await import("../../open-sse/providers/capabilities.js");
+const {
+  getCapabilitiesForModel,
+  isMuseReasoningModel,
+  setCatalogSource,
+  setCustomCapsSource,
+} = await import("../../open-sse/providers/capabilities.js");
+const { getThinkingLevels } = await import("../../open-sse/providers/thinkingLevels.js");
 const { MUSE_MODELS_URL, clearMuseModelCache, resolveMuseModels } = await import("../../open-sse/services/museModels.js");
 const { clearMuseCliModelCache, resolveMuseCliModels } = await import("../../open-sse/services/museCliModels.js");
 const { resetMuseCliHostForTests } = await import("../../open-sse/services/museCliHost.js");
@@ -83,6 +90,7 @@ beforeEach(async () => {
   clearMuseCliModelCache();
   await resetMuseCliHostForTests();
   getProviderConnectionsMock.mockResolvedValue([]);
+  getCombosMock.mockResolvedValue([]);
   proxyAwareFetchMock.mockImplementation(async () => Response.json(liveListingBody()));
   listModelsMock.mockResolvedValue({
     models: MUSE_REASONING_IDS.map((id) => sdkRow(id, { contextLimit: 1007997, outputLimit: 128000 })),
@@ -95,6 +103,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  setCatalogSource(null);
+  setCustomCapsSource(null);
   vi.restoreAllMocks();
 });
 
@@ -194,5 +204,105 @@ describe("Muse reasoning token limits", () => {
     const opencodeLimits = { contextWindow: 1048576, maxOutput: 131072 };
     expect(getCapabilitiesForModel("opencode-go", "muse-spark-1.3-contributor")).toMatchObject(opencodeLimits);
     expect(getCapabilitiesForModel("opencode", "muse-spark-1.3-contributor-free")).toMatchObject(opencodeLimits);
+  });
+
+  it("test_capabilities_when_muse_catalog_limits_synced_applies_refine_overlay", () => {
+    const syncedLimits = { contextWindow: 1048576, maxOutput: 524288 };
+    setCatalogSource({
+      getModalities: () => null,
+      getLimits: (provider, model) => (provider === "muse" && model === "muse-ember-1.1" ? syncedLimits : null),
+    });
+    try {
+      expect(getCapabilitiesForModel("muse", "muse-ember-1.1")).toMatchObject(syncedLimits);
+      expect(getCapabilitiesForModel("muse", "muse-spark-1.3")).toMatchObject(EXPECTED_LIMITS);
+    } finally {
+      setCatalogSource(null);
+    }
+  });
+
+  it("test_capabilities_when_muse_custom_caps_declared_applies_refine_overlay", () => {
+    setCustomCapsSource({
+      getDeclaredCaps: (provider, model) => (provider === "muse" && model === "muse-wonder-1.0" ? { search: true } : null),
+    });
+    try {
+      expect(getCapabilitiesForModel("muse", "muse-wonder-1.0")).toMatchObject({ search: true, ...EXPECTED_LIMITS });
+      expect(getCapabilitiesForModel("muse", "muse-spark-1.3").search).toBe(false);
+    } finally {
+      setCustomCapsSource(null);
+    }
+  });
+
+  it("test_thinking_levels_when_muse_models_queried_matches_cli_catalog_variants", async () => {
+    // Verified read-only on 2026-12-20 via the Muse Code CLI catalog
+    // (`reasoning_effort_variants`) and `muse model-profile show <model>`:
+    // Wonder, Ember and Spark 1.3 declare minimal..max; Spark 1.2 (and 1.1,
+    // which resolves the same CLI profile) stops at xhigh. "none" stays first
+    // as the gateway's omit-reasoning selector.
+    const maxTiers = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    const xhighTiers = ["none", "minimal", "low", "medium", "high", "xhigh"];
+    const expectedById = {
+      "muse-wonder-1.0": maxTiers,
+      "muse-wonder-1.0-contributor": maxTiers,
+      "muse-wonder-full-1.0": maxTiers,
+      "muse-wonder-full-1.0-contributor": maxTiers,
+      "muse-ember-1.1": maxTiers,
+      "muse-ember-1.0": maxTiers,
+      "muse-spark-1.3": maxTiers,
+      "muse-spark-1.3-contributor": maxTiers,
+      "muse-spark-1.2": xhighTiers,
+      "muse-spark-1.2-contributor": xhighTiers,
+      "muse-spark-1.1": xhighTiers,
+    };
+    for (const [id, levels] of Object.entries(expectedById)) {
+      expect(getThinkingLevels("muse", id)).toEqual(levels);
+    }
+    expect(getThinkingLevels("opencode-go", "muse-spark-1.3-contributor")).toEqual(xhighTiers);
+
+    getProviderConnectionsMock.mockResolvedValue([museHttpConnection()]);
+    const published = await buildModelsList(["llm"]);
+    expect(published.find((model) => model.id === "muse/muse-wonder-1.0")?.thinking_levels).toEqual(maxTiers);
+    expect(published.find((model) => model.id === "muse/muse-spark-1.2")?.thinking_levels).toEqual(xhighTiers);
+  });
+
+  it("test_is_muse_reasoning_model_when_non_reasoning_or_lookalike_ids_rejected", () => {
+    const nonReasoningIds = [
+      "muse-image-1.0",
+      "muse-image-2.0",
+      "assetgen-nano-1.0",
+      "assetgen-pro-1.0",
+      "muse-video-1.0",
+      "muse-video-2.0",
+      "muse-glimmer-30b",
+      "notmuse-spark-1.3",
+      "muse-sparkx",
+    ];
+    for (const id of nonReasoningIds) {
+      expect(isMuseReasoningModel(id)).toBe(false);
+      expect(getCapabilitiesForModel("muse", id).contextWindow).not.toBe(EXPECTED_LIMITS.contextWindow);
+    }
+  });
+
+  it("test_v1_models_when_combo_mixes_muse_and_ocg_spark_uses_minimum_limits", async () => {
+    getProviderConnectionsMock.mockResolvedValue([
+      museHttpConnection(),
+      {
+        id: "conn-ocg",
+        provider: "opencode-go",
+        apiKey: "fixture-ocg",
+        isActive: true,
+        providerSpecificData: { enabledModels: ["muse-spark-1.3-contributor"] },
+      },
+    ]);
+    getCombosMock.mockResolvedValue([{
+      name: "muse-plus-ocg",
+      models: ["muse/muse-wonder-1.0", "ocg/muse-spark-1.3-contributor"],
+    }]);
+    const published = await buildModelsList(["llm"]);
+    expect(published.find((model) => model.id === "muse-plus-ocg")).toMatchObject({
+      context_length: 1007997,
+      max_completion_tokens: 128000,
+      top_provider: { context_length: 1007997, max_completion_tokens: 128000 },
+      capabilities: expect.objectContaining(EXPECTED_LIMITS),
+    });
   });
 });

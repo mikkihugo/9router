@@ -1008,7 +1008,7 @@ export function getCapabilitiesForModel(provider, model, catalogProvider = provi
   // (listed in the static registry or discovered live). Other providers (e.g.
   // OpenCode's muse-spark-*-free) keep their own pattern/catalog limits.
   if (provider === "muse" && isMuseReasoningModel(baseModel)) {
-    return { ...DEFAULT_CAPABILITIES, ...MUSE_REASONING_CAPABILITIES };
+    return refine(MUSE_REASONING_CAPABILITIES, catalogProvider, model, provider);
   }
 
   // 2. Canonical exact, then catalog overlay so provider-scoped models.dev
