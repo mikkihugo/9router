@@ -75,14 +75,18 @@ export function fromResponsesTerminalStatus({ status, incompleteReason, hasToolC
   if (status === RESPONSES_STATUS.COMPLETED || status === "done") {
     return hasToolCalls ? OPENAI_FINISH.TOOL_CALLS : OPENAI_FINISH.STOP;
   }
+  // Safety signal first: a content-filtered turn reports content_filter even if
+  // a tool call was emitted before the filter triggered.
+  if (status === RESPONSES_STATUS.INCOMPLETE && incompleteReason === RESPONSES_INCOMPLETE_REASON.CONTENT_FILTER) {
+    return OPENAI_FINISH.CONTENT_FILTER;
+  }
   // A tool call that reached response.output_item.done is complete and safe to
   // execute; one still open had its arguments cut mid-way and reports length.
   // Either way, never report stop alongside message.tool_calls.
   if (hasTruncatedToolCall) return OPENAI_FINISH.LENGTH;
   if (hasToolCalls) return OPENAI_FINISH.TOOL_CALLS;
-  if (status === RESPONSES_STATUS.INCOMPLETE) {
-    if (incompleteReason === RESPONSES_INCOMPLETE_REASON.MAX_OUTPUT_TOKENS) return OPENAI_FINISH.LENGTH;
-    if (incompleteReason === RESPONSES_INCOMPLETE_REASON.CONTENT_FILTER) return OPENAI_FINISH.CONTENT_FILTER;
+  if (status === RESPONSES_STATUS.INCOMPLETE && incompleteReason === RESPONSES_INCOMPLETE_REASON.MAX_OUTPUT_TOKENS) {
+    return OPENAI_FINISH.LENGTH;
   }
   console.warn(`[Translator] Unmapped Responses terminal status="${status || "unknown"}" incomplete_reason="${incompleteReason || "none"}"; using finish_reason="stop"`);
   return OPENAI_FINISH.STOP;
