@@ -2,7 +2,7 @@ import { EventEmitter } from "events";
 import { createHmac, randomBytes } from "node:crypto";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
-import { getMeta, setMeta } from "../helpers/metaStore.js";
+import { getMeta, setMetaIfAbsent, compareAndSetMeta } from "../helpers/metaStore.js";
 
 function maskApiKey(key) {
   if (!key || typeof key !== "string") return null;
@@ -15,6 +15,7 @@ function maskApiKey(key) {
 const API_KEY_DIGEST_HEX_LENGTH = 24;
 const USAGE_BUCKET_SUBKEY_CONTEXT = "usage-bucket-v1";
 const USAGE_BUCKET_SECRET_META_KEY = "usageBucketHmacSecret";
+const USAGE_BUCKET_SECRET_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 let cachedUsageSecret = null;
 let cachedUsageBucketKey = null;
 let cachedInstallBucketKey = null;
@@ -34,16 +35,24 @@ async function getOrCreateInstallBucketKey() {
   if (cachedInstallBucketKey) return cachedInstallBucketKey;
   installBucketKeyPromise ??= (async () => {
     const stored = await getMeta(USAGE_BUCKET_SECRET_META_KEY, null);
-    let secretHex = stored && /^[0-9a-f]{64}$/i.test(stored)
-      ? stored
-      : randomBytes(32).toString("hex");
-    if (secretHex !== stored) {
-      await setMeta(USAGE_BUCKET_SECRET_META_KEY, secretHex);
-      secretHex = await getMeta(USAGE_BUCKET_SECRET_META_KEY, secretHex);
+    if (stored && USAGE_BUCKET_SECRET_HEX_PATTERN.test(stored)) {
+      cachedInstallBucketKey = deriveInstallBucketKey(stored);
+      return cachedInstallBucketKey;
     }
-    cachedInstallBucketKey = createHmac("sha256", Buffer.from(secretHex, "hex"))
-      .update(USAGE_BUCKET_SUBKEY_CONTEXT)
-      .digest();
+    const candidate = randomBytes(32).toString("hex");
+    if (stored === null) {
+      await setMetaIfAbsent(USAGE_BUCKET_SECRET_META_KEY, candidate);
+    } else {
+      await compareAndSetMeta(USAGE_BUCKET_SECRET_META_KEY, stored, candidate);
+    }
+    // Always adopt the canonical stored value: a concurrent first-boot insert
+    // or repair may have won the race above, and its secret is the one every
+    // process must use for consistent bucket ids.
+    const persisted = await getMeta(USAGE_BUCKET_SECRET_META_KEY, null);
+    const secretHex = persisted && USAGE_BUCKET_SECRET_HEX_PATTERN.test(persisted)
+      ? persisted
+      : candidate;
+    cachedInstallBucketKey = deriveInstallBucketKey(secretHex);
     return cachedInstallBucketKey;
   })();
   try {
@@ -52,6 +61,12 @@ async function getOrCreateInstallBucketKey() {
     installBucketKeyPromise = null;
     throw error;
   }
+}
+
+function deriveInstallBucketKey(secretHex) {
+  return createHmac("sha256", Buffer.from(secretHex, "hex"))
+    .update(USAGE_BUCKET_SUBKEY_CONTEXT)
+    .digest();
 }
 
 async function getUsageBucketKey() {

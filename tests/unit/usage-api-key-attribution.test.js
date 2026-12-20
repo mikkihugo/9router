@@ -4,6 +4,24 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
+const metaHook = vi.hoisted(() => ({ onEmptyRead: null, beforeCas: null }));
+
+vi.mock("@/lib/db/helpers/metaStore.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getMeta: async (key, fallback) => {
+      const value = await actual.getMeta(key, fallback);
+      if (value === fallback && metaHook.onEmptyRead) await metaHook.onEmptyRead(key);
+      return value;
+    },
+    compareAndSetMeta: async (key, expectedValue, value) => {
+      if (metaHook.beforeCas) await metaHook.beforeCas(key, expectedValue);
+      return actual.compareAndSetMeta(key, expectedValue, value);
+    },
+  };
+});
+
 let tempDir;
 let db;
 
@@ -129,5 +147,71 @@ describe("Usage stats API key attribution", () => {
     const reloadedModule = await import("@/lib/db/repos/usageRepo.js");
     expect(await reloadedModule.apiKeyDigest(apiKey)).toBe(firstDigest);
     expect(secretWarnings()).toHaveLength(2);
+  });
+
+  it("adopts a concurrent first-boot writer's secret instead of overwriting it with setMeta upsert", async () => {
+    const apiKey = "sk-race-check-key";
+    const rivalSecretHex = "ab".repeat(32);
+    const rivalSubkey = createHmac("sha256", Buffer.from(rivalSecretHex, "hex"))
+      .update("usage-bucket-v1")
+      .digest();
+    const expectedRivalDigest = createHmac("sha256", rivalSubkey)
+      .update(apiKey)
+      .digest("hex")
+      .slice(0, 24);
+
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const adapter = await getAdapter();
+    adapter.run("DELETE FROM _meta WHERE key = ?", ["usageBucketHmacSecret"]);
+    let injectedRival = false;
+    metaHook.onEmptyRead = async (key) => {
+      if (key !== "usageBucketHmacSecret" || injectedRival) return;
+      injectedRival = true;
+      // A rival process commits its valid secret after our empty read.
+      adapter.run("INSERT OR IGNORE INTO _meta(key, value) VALUES(?, ?)", [key, rivalSecretHex]);
+    };
+
+    try {
+      const { apiKeyDigest } = await import("@/lib/db/repos/usageRepo.js");
+      const digest = await apiKeyDigest(apiKey);
+
+      expect(injectedRival).toBe(true);
+      expect(adapter.get("SELECT value FROM _meta WHERE key = ?", ["usageBucketHmacSecret"]).value)
+        .toBe(rivalSecretHex);
+      expect(digest).toBe(expectedRivalDigest);
+    } finally {
+      metaHook.onEmptyRead = null;
+    }
+  });
+
+  it("replaces a malformed stored secret via compare-and-set without clobbering a concurrent valid repair", async () => {
+    const apiKey = "sk-malformed-secret-key";
+    const rivalSecretHex = "cd".repeat(32);
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const adapter = await getAdapter();
+    adapter.run("DELETE FROM _meta WHERE key = ?", ["usageBucketHmacSecret"]);
+    adapter.run("INSERT INTO _meta(key, value) VALUES(?, ?)", ["usageBucketHmacSecret", "not-64-hex"]);
+
+    metaHook.beforeCas = async (key, expectedValue) => {
+      // A rival repairs the malformed row before our CAS executes.
+      adapter.run("UPDATE _meta SET value = ? WHERE key = ? AND value = ?", [rivalSecretHex, key, expectedValue]);
+    };
+
+    try {
+      const { apiKeyDigest } = await import("@/lib/db/repos/usageRepo.js");
+      const expectedSubkey = createHmac("sha256", Buffer.from(rivalSecretHex, "hex"))
+        .update("usage-bucket-v1")
+        .digest();
+      const expectedDigest = createHmac("sha256", expectedSubkey)
+        .update(apiKey)
+        .digest("hex")
+        .slice(0, 24);
+
+      expect(await apiKeyDigest(apiKey)).toBe(expectedDigest);
+      expect(adapter.get("SELECT value FROM _meta WHERE key = ?", ["usageBucketHmacSecret"]).value)
+        .toBe(rivalSecretHex);
+    } finally {
+      metaHook.beforeCas = null;
+    }
   });
 });
