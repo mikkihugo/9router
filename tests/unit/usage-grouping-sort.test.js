@@ -90,4 +90,16 @@ describe("API-key groups whose name and mask collide", () => {
     );
     expect(groups.map((group) => group.summary.promptTokens).sort((x, y) => x - y)).toEqual([10, 20]);
   });
+
+  it("labels colliding groups with an id prefix long enough to tell them apart", () => {
+    const item = (apiKeyId) => ({ keyName: "sk-machi***1111", apiKeyMasked: "sk-machi***1111", apiKeyId, requests: 1 });
+    const groups = buildUsageGroups(
+      { a: item("2c26faaaaaaaaaaaaaaaaaaa"), b: item("2c26fabbbbbbbbbbbbbbbbbb") },
+      {}, "keyName", "asc", "keyName",
+    );
+    expect(groups.map((group) => group.groupKey)).toEqual([
+      "sk-machi***1111 (sk-machi***1111) #2c26faa",
+      "sk-machi***1111 (sk-machi***1111) #2c26fab",
+    ]);
+  });
 });

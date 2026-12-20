@@ -82,6 +82,17 @@ describe("proxyFetch error redaction", () => {
   });
 });
 
+describe("toCredentialFreeError", () => {
+  it("redacts credentials carried in name and code as well as the message", async () => {
+    const { toCredentialFreeError } = await import("../../open-sse/utils/describeFailure.js");
+    const safe = toCredentialFreeError(Object.assign(new Error("tunnel refused"), {
+      name: "ProxyError http://alice:s3cr3t@proxy:3128",
+      code: "E_PROXY alice:s3cr3t@proxy:3128",
+    }));
+    expect(inspect(safe, { showHidden: true })).not.toMatch(/alice|s3cr3t/);
+  });
+});
+
 describe("redactUrlCredentials", () => {
   it("strips userinfo in URL and schemeless form and leaves host:port, IPv6 and e-mail text intact", async () => {
     const { redactUrlCredentials } = await import("../../open-sse/utils/describeFailure.js");

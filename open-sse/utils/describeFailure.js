@@ -34,15 +34,15 @@ export function redactUrlCredentials(message) {
 }
 
 /**
- * A fresh Error carrying only the redacted message, `name` (callers check
- * AbortError/TimeoutError) and a string `code` (ECONNREFUSED…). The original
+ * A fresh Error carrying only the message, `name` (callers check
+ * AbortError/TimeoutError) and a string `code` (ECONNREFUSED…), each redacted. The original
  * error is dropped, so its `cause`, stack and custom fields, which may quote
  * proxy credentials, never propagate.
  * Consumer: proxyFetch.js non-strict proxy-capable adapter failures.
  */
 export function toCredentialFreeError(error) {
   const safe = new Error(redactUrlCredentials(error?.message ?? error));
-  if (typeof error?.name === "string") safe.name = error.name;
-  if (typeof error?.code === "string") safe.code = error.code;
+  if (typeof error?.name === "string") safe.name = redactUrlCredentials(error.name);
+  if (typeof error?.code === "string") safe.code = redactUrlCredentials(error.code);
   return safe;
 }

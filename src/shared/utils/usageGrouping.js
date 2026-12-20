@@ -67,13 +67,25 @@ function findCollidingKeyLabels(data) {
     if (!idsByLabel.has(label)) idsByLabel.set(label, new Set());
     idsByLabel.get(label).add(item.apiKeyId);
   }
-  return new Set([...idsByLabel].filter(([, ids]) => ids.size > 1).map(([label]) => label));
+  return new Map([...idsByLabel].filter(([, ids]) => ids.size > 1));
+}
+
+// Shortest id prefix (at least API_KEY_ID_LABEL_LENGTH) that is unique among
+// the ids sharing one label, so colliding rows also read differently.
+function distinctIdPrefixLength(ids) {
+  const list = [...ids];
+  const longest = Math.max(...list.map((id) => id.length));
+  for (let length = API_KEY_ID_LABEL_LENGTH; length < longest; length += 1) {
+    if (new Set(list.map((id) => id.slice(0, length))).size === list.length) return length;
+  }
+  return longest;
 }
 
 export function groupDataByKey(data, keyField) {
   if (!Array.isArray(data)) return [];
   const groups = {};
-  const collidingKeyLabels = keyField === "keyName" ? findCollidingKeyLabels(data) : new Set();
+  const collidingKeyLabels = keyField === "keyName" ? findCollidingKeyLabels(data) : new Map();
+  const suffixLengthByLabel = new Map([...collidingKeyLabels].map(([label, ids]) => [label, distinctIdPrefixLength(ids)]));
   data.forEach((item) => {
     const label = getGroupKey(item, keyField);
     const splitByKeyId = collidingKeyLabels.has(label) && Boolean(item.apiKeyId);
@@ -82,7 +94,7 @@ export function groupDataByKey(data, keyField) {
     if (!groups[gk]) {
       groups[gk] = {
         groupId: gk,
-        groupKey: splitByKeyId ? `${label} #${item.apiKeyId.slice(0, API_KEY_ID_LABEL_LENGTH)}` : label,
+        groupKey: splitByKeyId ? `${label} #${item.apiKeyId.slice(0, suffixLengthByLabel.get(label))}` : label,
         summary: { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, cost: 0, inputCost: 0, cachedCost: 0, outputCost: 0, lastUsed: null, pending: 0 },
         items: [],
       };
