@@ -215,4 +215,66 @@ describe("recoverMinimaxRateLimitLocks", () => {
     expect(await recoverMinimaxRateLimitLocks("openai", MODEL)).toBe(false);
     expect(mocks.proxyAwareFetch).not.toHaveBeenCalled();
   });
+
+  // MiniMax Code OAuth connections read M Plan windows from
+  // {platform}/v1/api/openplatform/coding_plan/remains with X-Group-Id from the
+  // signed membership API (open-sse/services/minimaxCodeUsage.js), NOT from the
+  // Token Plan API-key endpoint api.minimax.io/backend/account/token_plan/remains_percent.
+  // Lease connections also hold no accessToken at all. Probing them here would
+  // send an OAuth bearer token to the wrong host/contract.
+  it.each([
+    // Non-null apiKey isolates the providerId guard: dropping only
+    // `providerId !== "minimax"` would probe and clear these locks.
+    ["minimax-code", "mcode-access-cn", "mcode-stored-key-cn"],
+    ["minimax-code-global", "mcode-access-global", "mcode-stored-key-global"],
+    // Null apiKey + OAuth token also pins the credential guard.
+    ["minimax-code", "mcode-access-cn", null],
+    ["minimax-code", null, null],
+  ])("keeps %s (apiKey=%s) out of Token Plan quota recovery", async (providerId, accessToken, apiKey) => {
+    mocks.getProviderConnections.mockResolvedValue([
+      lockedConnection({
+        provider: providerId,
+        authType: "oauth",
+        apiKey,
+        accessToken,
+        refreshToken: "mcode-refresh",
+      }),
+    ]);
+    stubQuota(quotaPayload("0%"));
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    expect(await recoverMinimaxRateLimitLocks(providerId, MODEL)).toBe(false);
+    expect(mocks.proxyAwareFetch).not.toHaveBeenCalled();
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("logs only the failure category when a probe error contains proxy userinfo", async () => {
+    const { debug } = await import("../../src/sse/utils/logger.js");
+    mocks.proxyAwareFetch.mockRejectedValue(
+      new Error("connect ECONNREFUSED http://alice:s3cr3t-probe-pass@proxy.internal:3128")
+    );
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
+
+    const logged = debug.mock.calls.map((args) => args.join(" ")).join("\n");
+    expect(logged).not.toContain("s3cr3t-probe-pass");
+    expect(logged).not.toContain("alice");
+    expect(logged).toContain("request failed");
+  });
+
+  it("logs only the failure category when the outer recovery read fails with proxy userinfo", async () => {
+    const { debug } = await import("../../src/sse/utils/logger.js");
+    mocks.getProviderConnections.mockRejectedValue(
+      new Error("read failed via http://bob:outer-secret-pass@proxy.internal:8080")
+    );
+    const { recoverMinimaxRateLimitLocks } = await loadModule();
+
+    expect(await recoverMinimaxRateLimitLocks("minimax", MODEL)).toBe(false);
+
+    const logged = debug.mock.calls.map((args) => args.join(" ")).join("\n");
+    expect(logged).not.toContain("outer-secret-pass");
+    expect(logged).not.toContain("bob");
+    expect(logged).toContain("request failed");
+  });
 });

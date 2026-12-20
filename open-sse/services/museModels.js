@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { deriveModelName } from "../providers/models/namePatterns.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { describeFailure } from "../utils/describeFailure.js";
 
 export const MUSE_MODELS_URL = "https://api.meta.ai/v1/models";
 export const MUSE_API_VERSION = "1.0.0";
@@ -57,14 +58,6 @@ function rememberCatalog(token, entry, ttlMs) {
   while (catalogCache.size > MAX_CACHED_ACCOUNTS) {
     catalogCache.delete(catalogCache.keys().next().value);
   }
-}
-
-// Error messages can quote response bodies, addresses or proxy credentials, so
-// only the category is reported.
-function describeFailure(error) {
-  if (error instanceof SyntaxError) return "invalid JSON in response";
-  if (error?.name === "AbortError" || error?.name === "TimeoutError") return "timed out";
-  return "request failed";
 }
 
 /**
