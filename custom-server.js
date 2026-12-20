@@ -65,13 +65,13 @@ function startBackgroundTokenRefreshFromCustomServer() {
         m.startBackgroundTokenRefresh();
         stopBackgroundRefresh = () => m.stopBackgroundTokenRefresh();
       } catch (e) {
-        console.error("[BackgroundTokenRefresh] start failed:", e && e.message ? e.message : e);
+        console.error("[BackgroundTokenRefresh] start failed:", describeErrorCategory(e));
       }
     })
     .catch((e) => {
       // Expected in published CLI standalone (src/ not on disk). App bootstrap covers it.
       if (process.env.DEBUG_BACKGROUND_TOKEN_REFRESH) {
-        console.error("[BackgroundTokenRefresh] import failed:", e && e.message ? e.message : e);
+        console.error("[BackgroundTokenRefresh] import failed:", describeErrorCategory(e));
       }
     });
 }
@@ -132,7 +132,7 @@ http.createServer = (...args) => {
       res.assignSocket(socket);
       res.once("finish", () => socket.end());
       Promise.resolve().then(() => wrapped(replay, res)).catch((error) => {
-        console.error("Failed to downgrade h2c request", error);
+        console.error("Failed to downgrade h2c request", describeErrorCategory(error));
         socket.destroy();
       });
     };
