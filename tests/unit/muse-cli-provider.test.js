@@ -5,6 +5,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { spawnMock, listModelsMock, closeMock, getProviderConnectionsMock } = vi.hoisted(() => ({
@@ -54,7 +56,9 @@ const {
   ensureMuseCliHost,
   prepareMuseCliHostDirs,
   assertMuseCliDirPlacement,
+  sweepStaleMuseWorkspaces,
 } = await import("../../open-sse/services/museCliHost.js");
+const { getWritableDataDir } = await import("../../open-sse/utils/writableDataDir.js");
 const { resolveMuseCliModels, clearMuseCliModelCache } = await import("../../open-sse/services/museCliModels.js");
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 const { MUSE_CLI_CONFIG } = await import("../../open-sse/config/runtimeConfig.js");
@@ -382,6 +386,8 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
 
   it("probes models with every restrictive flag, an empty non-CWD workspace, and the shared turn host", async () => {
     const gatewayCwd = process.cwd();
+    const previousTmpdir = process.env.TMPDIR;
+    process.env.TMPDIR = path.join(os.tmpdir(), "parent-tmp-should-be-overridden");
     const { sendUserTurn } = mockSdkSession({
       turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }),
       models: [{ modelId: "muse-spark-1.3", displayLabel: "Muse Spark 1.3" }],
@@ -416,12 +422,16 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(typeof spawnOpts.cwd).toBe("string");
     expect(spawnOpts.cwd).not.toBe(gatewayCwd);
     expect(fs.readdirSync(spawnOpts.cwd)).toEqual([]);
-    // Live host invariant (1.5.1): child TMPDIR must be a dedicated sibling dir,
-    // never os.tmpdir() itself and never inside or above the workspace.
-    expect(typeof spawnOpts.env.TMPDIR).toBe("string");
-    expect(spawnOpts.env.TMPDIR).not.toBe(os.tmpdir());
+    // Live host invariant (1.5.1): child TMPDIR is the exact dedicated sibling
+    // <writableDataDir>/muse-cli/tmp, overriding any parent TMPDIR.
+    const expectedTmp = path.join(getWritableDataDir(), "muse-cli", "tmp");
+    expect(spawnOpts.env.TMPDIR).toBe(expectedTmp);
+    expect(path.dirname(spawnOpts.env.TMPDIR)).toBe(path.dirname(spawnOpts.cwd));
+    expect(spawnOpts.env.TMPDIR).not.toBe(process.env.TMPDIR);
     expect(spawnOpts.env.TMPDIR.startsWith(spawnOpts.cwd + path.sep)).toBe(false);
     expect(spawnOpts.cwd.startsWith(spawnOpts.env.TMPDIR + path.sep)).toBe(false);
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
   });
 
   it("prepares workspace and sibling TMPDIR with disjoint roots and rejects overlapping TMPDIRs", () => {
@@ -443,6 +453,129 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  it("compares realpaths to reject a symlinked TMPDIR inside the workspace before creating a workspace", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-symlink-test-"));
+    try {
+      const hostRoot = path.join(base, "muse-cli");
+      fs.mkdirSync(hostRoot, { recursive: true });
+      const ws = fs.mkdtempSync(path.join(hostRoot, "workspace-"));
+      const symlinkTmp = path.join(hostRoot, "tmp");
+      fs.symlinkSync(ws, symlinkTmp, "dir");
+
+      expect(() => assertMuseCliDirPlacement(ws, symlinkTmp)).toThrow(/outside/i);
+      expect(() => prepareMuseCliHostDirs(base)).toThrow(/outside|symlink/i);
+      // Assertion ran before mkdtemp: the only workspace-* left is the fixture.
+      expect(fs.readdirSync(hostRoot).filter((n) => n.startsWith("workspace-"))).toEqual([path.basename(ws)]);
+
+      // A symlinked DATA dir itself is fine: realpaths resolve to disjoint siblings.
+      const realBase = path.join(base, "real-data");
+      const linkBase = path.join(base, "link-data");
+      fs.mkdirSync(realBase);
+      fs.symlinkSync(realBase, linkBase, "dir");
+      const ok = prepareMuseCliHostDirs(linkBase);
+      expect(fs.realpathSync(ok.tmpDir)).toBe(path.join(fs.realpathSync(realBase), "muse-cli", "tmp"));
+      expect(fs.realpathSync(ok.workspaceDir).startsWith(fs.realpathSync(realBase) + path.sep)).toBe(true);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("tightens a pre-existing tmp directory to 0700", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-chmod-test-"));
+    try {
+      const tmpDir = path.join(base, "muse-cli", "tmp");
+      fs.mkdirSync(tmpDir, { recursive: true });
+      fs.chmodSync(tmpDir, 0o755);
+      prepareMuseCliHostDirs(base);
+      expect(fs.statSync(tmpDir).mode & 0o777).toBe(0o700);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("sweeps dead/reused/ownerless-old workspaces while keeping a live process's workspace and young ownerless dirs", async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-sweep-test-"));
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+    try {
+      await new Promise((resolve, reject) => {
+        sleeper.once("spawn", resolve);
+        sleeper.once("error", reject);
+      });
+      const exited = spawn(process.execPath, ["-e", "0"], { stdio: "ignore" });
+      const deadPid = await new Promise((resolve) => exited.once("exit", () => resolve(exited.pid)));
+
+      const hostRoot = path.join(base, "muse-cli");
+      fs.mkdirSync(hostRoot, { recursive: true });
+      const hourAgo = new Date(Date.now() - 3600_000);
+      const dayAgo = new Date(Date.now() - 25 * 3600_000);
+
+      const writeOwner = (name, owner, mtime = new Date()) => {
+        const dir = path.join(hostRoot, name);
+        fs.mkdirSync(dir);
+        if (owner) fs.writeFileSync(`${dir}.owner.json`, JSON.stringify(owner));
+        fs.utimesSync(dir, mtime, mtime);
+        return dir;
+      };
+
+      const live = writeOwner("workspace-live", { pid: sleeper.pid, startedAtMs: Date.now(), hostname: os.hostname() }, hourAgo);
+      const dead = writeOwner("workspace-dead", { pid: deadPid, startedAtMs: Date.now() - 600_000, hostname: os.hostname() }, hourAgo);
+      const reused = writeOwner("workspace-reused", { pid: process.pid, startedAtMs: 1_600_000_000_000, hostname: os.hostname() }, hourAgo);
+      const youngOwnerless = writeOwner("workspace-young", null);
+      const oldOwnerless = writeOwner("workspace-old", null, dayAgo);
+      const other = path.join(hostRoot, "other-dir");
+      fs.mkdirSync(other);
+      const file = path.join(hostRoot, "workspace-notes.txt");
+      fs.writeFileSync(file, "keep");
+
+      sweepStaleMuseWorkspaces(hostRoot);
+
+      expect(fs.existsSync(live)).toBe(true);
+      expect(fs.existsSync(`${live}.owner.json`)).toBe(true);
+      expect(fs.existsSync(dead)).toBe(false);
+      expect(fs.existsSync(`${dead}.owner.json`)).toBe(false);
+      expect(fs.existsSync(reused)).toBe(false);
+      expect(fs.existsSync(youngOwnerless)).toBe(true);
+      expect(fs.existsSync(oldOwnerless)).toBe(false);
+      expect(fs.existsSync(other)).toBe(true);
+      expect(fs.existsSync(file)).toBe(true);
+    } finally {
+      sleeper.kill("SIGTERM");
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a symlinked TMPDIR via lstat before chmodding its target", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-lstat-test-"));
+    try {
+      const hostRoot = path.join(base, "muse-cli");
+      const victim = path.join(base, "victim");
+      fs.mkdirSync(hostRoot, { recursive: true });
+      fs.mkdirSync(victim);
+      fs.chmodSync(victim, 0o755);
+      fs.symlinkSync(victim, path.join(hostRoot, "tmp"), "dir");
+
+      expect(() => prepareMuseCliHostDirs(base)).toThrow(/outside|symlink/i);
+      expect(fs.statSync(victim).mode & 0o777).toBe(0o755);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("registers custom-server SIGINT/SIGTERM shutdown hooks independently of backgroundTokenRefresh import success", () => {
+    const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+    const source = fs.readFileSync(path.join(repoRoot, "custom-server.js"), "utf8");
+    const fnStart = source.indexOf("function startBackgroundTokenRefreshFromCustomServer");
+    const importThen = source.indexOf(".then((m) =>", fnStart);
+    const sigintReg = source.indexOf('process.once("SIGINT", stop)', fnStart);
+    const sigtermReg = source.indexOf('process.once("SIGTERM", stop)', fnStart);
+
+    expect(fnStart).toBeGreaterThanOrEqual(0);
+    expect(importThen).toBeGreaterThan(fnStart);
+    expect(sigintReg).toBeGreaterThan(fnStart);
+    expect(sigintReg).toBeLessThan(importThen);
+    expect(sigtermReg).toBeLessThan(importThen);
   });
 
   it("exposes readUsage() on the shared host without sending a model turn", async () => {

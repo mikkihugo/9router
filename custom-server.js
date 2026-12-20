@@ -14,10 +14,27 @@ const PEER_TOKEN = crypto.randomBytes(24).toString("hex");
 process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
 
 let backgroundRefreshStarted = false;
+let stopBackgroundRefresh = null;
 
 function startBackgroundTokenRefreshFromCustomServer() {
   if (backgroundRefreshStarted) return;
   backgroundRefreshStarted = true;
+  // Register shutdown hooks unconditionally: the Muse host must still close on
+  // SIGINT/SIGTERM even when backgroundTokenRefresh fails to import (e.g. the
+  // published standalone CLI, which has no src/ directory).
+  const stop = () => {
+    try {
+      stopBackgroundRefresh?.();
+    } catch {
+      /* ignore */
+    }
+    import(pathToFileURL(path.join(__dirname, "open-sse", "services", "museCliHost.js")).href)
+      .then((hostMod) => hostMod.closeMuseCliHost())
+      .catch(() => { /* best-effort muse host shutdown */ });
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+
   // Prefer source path (repo / standalone that still has src). Fail-open if missing
   // — initializeApp also starts the same scheduler when the Next app boots.
   const modPath = path.join(__dirname, "src", "sse", "services", "backgroundTokenRefresh.js");
@@ -25,18 +42,10 @@ function startBackgroundTokenRefreshFromCustomServer() {
     .then((m) => {
       try {
         m.startBackgroundTokenRefresh();
+        stopBackgroundRefresh = () => m.stopBackgroundTokenRefresh();
       } catch (e) {
         console.error("[BackgroundTokenRefresh] start failed:", e && e.message ? e.message : e);
       }
-      const stop = () => {
-        try {
-          m.stopBackgroundTokenRefresh();
-        } catch {
-          /* ignore */
-        }
-      };
-      process.once("SIGINT", stop);
-      process.once("SIGTERM", stop);
     })
     .catch((e) => {
       // Expected in published CLI standalone (src/ not on disk). App bootstrap covers it.

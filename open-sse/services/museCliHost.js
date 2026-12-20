@@ -32,6 +32,14 @@ const HOST_DIR_NAME = "muse-cli";
 const WORKSPACE_PREFIX = "workspace-";
 const CHILD_TMP_DIR_NAME = "tmp";
 const PRIVATE_DIR_MODE = 0o700;
+const OWNER_SIDECAR_SUFFIX = ".owner.json";
+const STALE_OWNERLESS_WORKSPACE_AGE_MS = 24 * 60 * 60 * 1000;
+const PID_REUSE_TOLERANCE_MS = 15_000;
+// Linux USER_HZ is 100 on x86_64/arm64 (doubt=1). If /proc start ticks would
+// land in the future (a kernel with a different USER_HZ), the PID-reuse check
+// skips rather than risk reclaiming a live process's workspace.
+// Falsifier: a live process's computed /proc start time exceeds Date.now()+5s.
+const LINUX_USER_HZ = 100;
 
 // Exact env vars forwarded to `muse serve` (SDK `env` REPLACES the child env).
 // Covers binary lookup, locale, temp dir, TLS trust-root paths, and the CLI's own sign-in/config dirs
@@ -84,24 +92,55 @@ export function buildMuseCliChildEnv(sourceEnv = process.env) {
 let sharedHost = null;
 let sharedHostPromise = null;
 let sharedHostDirs = null;
+let exitHookRegistered = false;
+
+function registerExitCleanup() {
+  if (exitHookRegistered) return;
+  exitHookRegistered = true;
+  // Synchronous best-effort cleanup on exit (async client.close() cannot run
+  // during "exit"). Graceful SIGINT/SIGTERM host shutdown is wired through
+  // custom-server.js → closeMuseCliHost() without altering signal semantics.
+  process.once("exit", () => removeWorkspaceDir());
+}
 
 export function isPathInsideOrEqual(candidate, root) {
   const rel = path.relative(path.resolve(root), path.resolve(candidate));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+// Resolve symlinks through the deepest existing ancestor so a symlinked data
+// dir (or a symlinked tmp/ pointing into workspace-*) is compared by realpath,
+// even before the candidate workspace directory has been created.
+function canonicalizePath(target) {
+  const segments = [];
+  let current = path.resolve(target);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    segments.unshift(path.basename(current));
+    current = parent;
+  }
+  const base = fs.existsSync(current) ? fs.realpathSync(current) : current;
+  return path.join(base, ...segments);
+}
+
 // Muse Code 1.5.1 refuses to start when TMPDIR's process-lifetime tool-output
-// root (<TMPDIR>/tbh-process-lifetime-memory-*) lands inside the workspace or
-// its ancestor tree (e.g. workspace=/tmp/ws-* with TMPDIR=/tmp exits 1). The
-// child TMPDIR must be a dedicated sibling directory: disjoint from the
+// root (<TMPDIR>/tbh-process-lifetime-memory-*) lands "inside the configured
+// workspace or repository" (e.g. workspace=/tmp/ws-* with TMPDIR=/tmp exits 1).
+// The child TMPDIR must be a dedicated sibling directory: disjoint from the
 // workspace in both directions and never os.tmpdir() itself.
 export function assertMuseCliDirPlacement(workspaceDir, tmpDir) {
+  const realWorkspace = canonicalizePath(workspaceDir);
+  const realTmp = canonicalizePath(tmpDir);
+  const realOsTmp = canonicalizePath(os.tmpdir());
+  const expectedRealTmp = path.join(path.dirname(realWorkspace), CHILD_TMP_DIR_NAME);
   if (
     !path.isAbsolute(workspaceDir)
     || !path.isAbsolute(tmpDir)
-    || path.resolve(tmpDir) === path.resolve(os.tmpdir())
-    || isPathInsideOrEqual(tmpDir, workspaceDir)
-    || isPathInsideOrEqual(workspaceDir, tmpDir)
+    || realTmp !== expectedRealTmp
+    || realTmp === realOsTmp
+    || isPathInsideOrEqual(realTmp, realWorkspace)
+    || isPathInsideOrEqual(realWorkspace, realTmp)
   ) {
     throw new Error(
       `muse-cli TMPDIR (${tmpDir}) must be an absolute dedicated directory outside the workspace (${workspaceDir}) and not ${os.tmpdir()}`,
@@ -109,16 +148,128 @@ export function assertMuseCliDirPlacement(workspaceDir, tmpDir) {
   }
 }
 
+function workspaceOwnerPath(workspaceDir) {
+  return `${workspaceDir}${OWNER_SIDECAR_SUFFIX}`;
+}
+
+// Sidecar ownership record keeps the workspace directory itself empty.
+function writeWorkspaceOwner(workspaceDir) {
+  const owner = {
+    pid: process.pid,
+    startedAtMs: Math.round(Date.now() - process.uptime() * 1000),
+    hostname: os.hostname(),
+  };
+  fs.writeFileSync(workspaceOwnerPath(workspaceDir), JSON.stringify(owner), { mode: 0o600 });
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to another user.
+    return error?.code === "EPERM";
+  }
+}
+
+function readLinuxProcessStartMs(pid) {
+  if (process.platform !== "linux") return null;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const closeParen = stat.lastIndexOf(")");
+    if (closeParen < 0) return null;
+    // After comm's closing paren: index 0 is state (field 3), index 19 is starttime (field 22).
+    const startTicks = Number(stat.slice(closeParen + 1).trim().split(/\s+/)[19]);
+    if (!Number.isFinite(startTicks)) return null;
+    const btimeLine = fs.readFileSync("/proc/stat", "utf8").split("\n").find((line) => line.startsWith("btime "));
+    const btimeSec = Number(btimeLine?.trim().split(/\s+/)[1]);
+    if (!Number.isFinite(btimeSec)) return null;
+    const startMs = btimeSec * 1000 + (startTicks / LINUX_USER_HZ) * 1000;
+    return startMs > Date.now() + 5000 ? null : startMs;
+  } catch {
+    return null;
+  }
+}
+
+function readWorkspaceOwner(ownerPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ownerPath, "utf8"));
+    return Number.isInteger(Number(parsed?.pid)) && Number(parsed.pid) > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// A workspace is reclaimed only when its local owner pid is dead (ESRCH), or
+// the pid was reused by a process with a materially different start time, or
+// it has no valid owner record and is older than 24 h. Workspaces owned by a
+// live pid (including EPERM) or another hostname are never touched.
+function isReclaimableWorkspace(dir, now, maxOwnerlessAgeMs) {
+  const owner = readWorkspaceOwner(workspaceOwnerPath(dir));
+  if (!owner) return now - fs.statSync(dir).mtimeMs > maxOwnerlessAgeMs;
+  if (owner.hostname && owner.hostname !== os.hostname()) return false;
+  const pid = Number(owner.pid);
+  if (!isPidAlive(pid)) return true;
+  const actualStartMs = readLinuxProcessStartMs(pid);
+  const recordedStartMs = Number(owner.startedAtMs);
+  return Number.isFinite(recordedStartMs)
+    && actualStartMs !== null
+    && Math.abs(actualStartMs - recordedStartMs) > PID_REUSE_TOLERANCE_MS;
+}
+
+// Remove workspace-* directories whose owner is provably gone (dead/reused pid,
+// or ownerless and older than 24 h). Live processes' workspaces, remote-host
+// workspaces, symlinks, files, and tmp/ are never removed.
+export function sweepStaleMuseWorkspaces(hostRoot, { now = Date.now(), maxOwnerlessAgeMs = STALE_OWNERLESS_WORKSPACE_AGE_MS } = {}) {
+  let entries;
+  try {
+    entries = fs.readdirSync(hostRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(WORKSPACE_PREFIX)) continue;
+    const dir = path.join(hostRoot, entry.name);
+    if (dir === sharedHostDirs?.workspaceDir) continue;
+    try {
+      if (isReclaimableWorkspace(dir, now, maxOwnerlessAgeMs)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(workspaceOwnerPath(dir), { force: true });
+      }
+    } catch {
+      // Best-effort sweep; a racing owner or permissions issue leaves it for later.
+    }
+  }
+}
+
 // Place the empty non-repo workspace and the child's TMPDIR as disjoint
 // siblings under <DATA_DIR|~/.9router>/muse-cli/ (writableDataDir falls back
-// safely if DATA_DIR is root-owned).
+// safely if DATA_DIR is root-owned). lstat rejects a symlinked tmp/ and the
+// placement assertion runs before chmod or mkdtemp, so a rejected layout never
+// chmods a symlink target or leaves a stray workspace-* behind.
 export function prepareMuseCliHostDirs(baseDir = getWritableDataDir()) {
   const hostRoot = path.join(baseDir, HOST_DIR_NAME);
   fs.mkdirSync(hostRoot, { recursive: true, mode: PRIVATE_DIR_MODE });
-  const workspaceDir = fs.mkdtempSync(path.join(hostRoot, WORKSPACE_PREFIX));
+  sweepStaleMuseWorkspaces(hostRoot);
   const tmpDir = path.join(hostRoot, CHILD_TMP_DIR_NAME);
-  fs.mkdirSync(tmpDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-  assertMuseCliDirPlacement(workspaceDir, tmpDir);
+  if (fs.existsSync(tmpDir)) {
+    const stat = fs.lstatSync(tmpDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`muse-cli TMPDIR (${tmpDir}) must be a real directory, not a symlink or file`);
+    }
+  } else {
+    fs.mkdirSync(tmpDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  }
+  assertMuseCliDirPlacement(path.join(hostRoot, `${WORKSPACE_PREFIX}candidate`), tmpDir);
+  fs.chmodSync(tmpDir, PRIVATE_DIR_MODE);
+  const workspaceDir = fs.mkdtempSync(path.join(hostRoot, WORKSPACE_PREFIX));
+  try {
+    writeWorkspaceOwner(workspaceDir);
+    assertMuseCliDirPlacement(workspaceDir, tmpDir);
+  } catch (error) {
+    removeWorkspaceDir(workspaceDir);
+    throw error;
+  }
   return { hostRoot, workspaceDir, tmpDir };
 }
 
@@ -131,6 +282,7 @@ function removeWorkspaceDir(dir = sharedHostDirs?.workspaceDir) {
   if (!dir) return;
   try {
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(workspaceOwnerPath(dir), { force: true });
   } catch {
     // Best-effort cleanup of an empty workspace directory. The sibling tmpDir
     // is kept for reuse by the next host spawn.
@@ -298,6 +450,7 @@ async function spawnSharedHost() {
     removeWorkspaceDir(deadHost.workspaceRoot);
   };
   client.closed?.then?.(() => host.invalidate());
+  registerExitCleanup();
   return host;
 }
 
@@ -320,6 +473,14 @@ export function ensureMuseCliHost() {
 export async function readMuseCliUsage() {
   const host = await ensureMuseCliHost();
   return host.readUsage();
+}
+
+/** Best-effort shutdown of the shared host (closes stdin so `muse serve` exits cleanly). */
+export async function closeMuseCliHost() {
+  const pending = sharedHostPromise;
+  if (!pending) return;
+  const host = await pending.catch(() => null);
+  await host?.close();
 }
 
 /** Test-only reset: closes any spawned host and removes the temp workspace. */
