@@ -36,6 +36,13 @@ const FORMAT_LEVELS = {
 
 const CODEX_GPT_5_6_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+// Muse Code CLI catalog (`reasoning_effort_variants`, read 2026-12-20) and
+// `muse model-profile show <model>`: Wonder, Ember and Spark 1.3 declare up to
+// max; Spark 1.2 (and 1.1, which resolves the same CLI profile) stops at
+// xhigh. "none" stays first as the gateway's omit-reasoning selector.
+const MUSE_MAX_EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const MUSE_XHIGH_EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh"];
+
 // Opus/Sonnet 4.6 lack xhigh (Anthropic + Kiro docs) — keep the 4-level+max set.
 const CLAUDE_NO_XHIGH = ["none", "low", "medium", "high", "max"];
 
@@ -59,6 +66,11 @@ const PATTERN_THINKING = [
   { provider: "codex", pattern: "*gpt-5.6-terra*", levels: [...CODEX_GPT_5_6_LEVELS, "ultra"] },
   { provider: "codex", pattern: "*gpt-5.6-luna*", levels: CODEX_GPT_5_6_LEVELS },
   { pattern: "*codex*", levels: ["low", "medium", "high", "xhigh"] }, // codex cannot disable thinking
+  // Provider-scoped to Meta's "muse" lane: OpenCode's muse-spark seats keep the
+  // generic openai set (no "max"). 1.1/1.2 must precede the generic muse glob.
+  { provider: "muse", pattern: "*muse-spark-1.1*", levels: MUSE_XHIGH_EFFORT_LEVELS },
+  { provider: "muse", pattern: "*muse-spark-1.2*", levels: MUSE_XHIGH_EFFORT_LEVELS },
+  { provider: "muse", pattern: "*muse-*", levels: MUSE_MAX_EFFORT_LEVELS },
   // OpenCode Free (oc) MiMo rides the same OpenRouter-backed route as the rest of
   // that lane and takes the full OpenAI effort enum verbatim (probed live: all
   // seven values 200, anything else 400 "Invalid option"), so it owns the entry
