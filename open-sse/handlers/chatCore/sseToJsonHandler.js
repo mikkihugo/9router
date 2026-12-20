@@ -3,7 +3,7 @@ import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { createErrorResult } from "../../utils/error.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { ResponsesJsonIdleTimeoutError } from "../../utils/responsesJsonIdleTimeout.js";
-import { redactUrlCredentials } from "../../utils/describeFailure.js";
+import { describeResponsesFailure } from "../../utils/describeFailure.js";
 import { FORMATS } from "../../translator/formats.js";
 import { openAICompletionToClaudeMessage } from "../../translator/concerns/claudeMessage.js";
 import { PROVIDERS } from "../../config/providers.js";
@@ -185,30 +185,22 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
   return result;
 }
 
-const SAFE_ERROR_CATEGORY = /^[a-z0-9_.-]{1,64}$/i;
 const EMBEDDED_AUTH_STATUSES = new Set([401, 403]);
 
 // An SSE body already arrived over an authenticated HTTP 200 transport: an
 // embedded 401/403 comes from an inner upstream/tool, not this account's auth.
-// Clamp it to 502 so clients are not misled and markAccountUnavailable does not
-// apply the 2-minute auth lock to a healthy account. 429 stays intact for
-// rate-limit backoff; true transport-level 401/403s fail before the SSE path.
-export function normalizeEmbeddedUpstreamStatus(rawStatus) {
+// Clamp it to 502 so markAccountUnavailable does not apply the 2-minute auth
+// lock to a healthy account. Deliberate quota/billing envelopes (e.g. Qoder's
+// 403 quota_error) keep their status and 120s lock; 429 stays intact for
+// rate-limit backoff. True transport-level 401/403s fail before the SSE path.
+export function normalizeEmbeddedUpstreamStatus(rawStatus, errorType) {
   const status = Number(rawStatus);
-  if (!Number.isInteger(status) || status < 400 || status > 599 || EMBEDDED_AUTH_STATUSES.has(status)) {
+  if (!Number.isInteger(status) || status < 400 || status > 599) {
     return HTTP_STATUS.BAD_GATEWAY;
   }
+  if (errorType === "quota_error" && status !== 401) return status;
+  if (EMBEDDED_AUTH_STATUSES.has(status)) return HTTP_STATUS.BAD_GATEWAY;
   return status;
-}
-
-// Category-safe failure message: redact URL userinfo, and never serialize the raw
-// upstream error object (which may carry stack traces or echoed request content).
-function describeResponsesFailure(error) {
-  if (typeof error?.message === "string" && error.message.trim()) {
-    return redactUrlCredentials(error.message);
-  }
-  const category = [error?.code, error?.type].find((value) => typeof value === "string" && SAFE_ERROR_CATEGORY.test(value));
-  return category ? `Responses upstream failed (${category})` : "Upstream Responses stream failed";
 }
 
 /**
@@ -241,7 +233,7 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
     try {
       const jsonResponse = await convertResponsesStreamToJson(providerResponse.body);
       if (jsonResponse.status === "failed") {
-        const status = normalizeEmbeddedUpstreamStatus(jsonResponse.error?.status);
+        const status = normalizeEmbeddedUpstreamStatus(jsonResponse.error?.status, jsonResponse.error?.type);
         const message = describeResponsesFailure(jsonResponse.error);
         appendLog({ status: `FAILED ${status}` });
         return createErrorResult(status, message);
@@ -301,7 +293,7 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
         function: {
           name: item.name,
           arguments: item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL
-            ? JSON.stringify({ input: typeof item.input === "string" ? item.input : "" })
+            ? JSON.stringify({ input: typeof item.input === "string" ? item.input : (item.input == null ? "" : JSON.stringify(item.input)) })
             : (typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}))
         }
       }));
@@ -357,7 +349,7 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
     if (parsed.error) {
       // Preserve structured upstream statuses (e.g. 429 for rate-limit backoff),
       // but clamp embedded 401/403 to 502: HTTP 200 already proved transport auth.
-      const status = normalizeEmbeddedUpstreamStatus(parsed.error.status);
+      const status = normalizeEmbeddedUpstreamStatus(parsed.error.status, parsed.error.type);
       return createErrorResult(
         status,
         parsed.error.message || "Upstream SSE stream failed"

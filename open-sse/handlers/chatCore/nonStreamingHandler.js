@@ -250,7 +250,7 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
       return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Invalid SSE response for non-streaming request");
     }
     if (parsed.error) {
-      const status = normalizeEmbeddedUpstreamStatus(parsed.error.status);
+      const status = normalizeEmbeddedUpstreamStatus(parsed.error.status, parsed.error.type);
       appendLog({ status: `FAILED ${status}` });
       return createErrorResult(status, parsed.error.message || "Upstream SSE stream failed");
     }

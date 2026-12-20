@@ -46,3 +46,19 @@ export function toCredentialFreeError(error) {
   if (typeof error?.code === "string") safe.code = redactUrlCredentials(error.code);
   return safe;
 }
+
+const SAFE_ERROR_CATEGORY = /^[a-z0-9_.-]{1,64}$/i;
+
+/**
+ * Category-safe message for Responses upstream errors: redacts URL userinfo and
+ * never serializes the raw error object (which may carry stack traces or echoed
+ * request content). Falls back to a validated code/type category.
+ * Consumer: sseToJsonHandler.js, openai-responses.js.
+ */
+export function describeResponsesFailure(error) {
+  if (typeof error?.message === "string" && error.message.trim()) {
+    return redactUrlCredentials(error.message);
+  }
+  const category = [error?.code, error?.type].find((value) => typeof value === "string" && SAFE_ERROR_CATEGORY.test(value));
+  return category ? `Responses upstream failed (${category})` : "Upstream Responses stream failed";
+}
