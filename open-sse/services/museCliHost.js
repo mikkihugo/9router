@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MUSE_CLI_CONFIG } from "../config/runtimeConfig.js";
+import { getWritableDataDir } from "../utils/writableDataDir.js";
 import { loadMuseSdk } from "./museCli.js";
 
 const CLIENT_INFO = Object.freeze({ name: "ninerouter", version: "1.0.0" });
@@ -27,7 +28,10 @@ export const MUSE_CLI_SERVE_ARGS = Object.freeze([
 // MuseClient.spawn; 9router configures no MCP servers on `muse-cli` sessions.
 const SPAWN_CAPABILITIES = Object.freeze({ requestedCapabilities: [], userInputDialogs: false });
 const APPROVAL_MODE = "denyUnmatched";
-const WORKSPACE_PREFIX = "9router-muse-workspace-";
+const HOST_DIR_NAME = "muse-cli";
+const WORKSPACE_PREFIX = "workspace-";
+const CHILD_TMP_DIR_NAME = "tmp";
+const PRIVATE_DIR_MODE = 0o700;
 
 // Exact env vars forwarded to `muse serve` (SDK `env` REPLACES the child env).
 // Covers binary lookup, locale, temp dir, TLS trust-root paths, and the CLI's own sign-in/config dirs
@@ -79,23 +83,59 @@ export function buildMuseCliChildEnv(sourceEnv = process.env) {
 
 let sharedHost = null;
 let sharedHostPromise = null;
-let sharedWorkspaceDir = null;
+let sharedHostDirs = null;
 
-function ensureWorkspaceDir() {
-  if (!sharedWorkspaceDir) {
-    sharedWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), WORKSPACE_PREFIX));
-  }
-  return sharedWorkspaceDir;
+export function isPathInsideOrEqual(candidate, root) {
+  const rel = path.relative(path.resolve(root), path.resolve(candidate));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function removeWorkspaceDir(dir = sharedWorkspaceDir) {
+// Muse Code 1.5.1 refuses to start when TMPDIR's process-lifetime tool-output
+// root (<TMPDIR>/tbh-process-lifetime-memory-*) lands inside the workspace or
+// its ancestor tree (e.g. workspace=/tmp/ws-* with TMPDIR=/tmp exits 1). The
+// child TMPDIR must be a dedicated sibling directory: disjoint from the
+// workspace in both directions and never os.tmpdir() itself.
+export function assertMuseCliDirPlacement(workspaceDir, tmpDir) {
+  if (
+    !path.isAbsolute(workspaceDir)
+    || !path.isAbsolute(tmpDir)
+    || path.resolve(tmpDir) === path.resolve(os.tmpdir())
+    || isPathInsideOrEqual(tmpDir, workspaceDir)
+    || isPathInsideOrEqual(workspaceDir, tmpDir)
+  ) {
+    throw new Error(
+      `muse-cli TMPDIR (${tmpDir}) must be an absolute dedicated directory outside the workspace (${workspaceDir}) and not ${os.tmpdir()}`,
+    );
+  }
+}
+
+// Place the empty non-repo workspace and the child's TMPDIR as disjoint
+// siblings under <DATA_DIR|~/.9router>/muse-cli/ (writableDataDir falls back
+// safely if DATA_DIR is root-owned).
+export function prepareMuseCliHostDirs(baseDir = getWritableDataDir()) {
+  const hostRoot = path.join(baseDir, HOST_DIR_NAME);
+  fs.mkdirSync(hostRoot, { recursive: true, mode: PRIVATE_DIR_MODE });
+  const workspaceDir = fs.mkdtempSync(path.join(hostRoot, WORKSPACE_PREFIX));
+  const tmpDir = path.join(hostRoot, CHILD_TMP_DIR_NAME);
+  fs.mkdirSync(tmpDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  assertMuseCliDirPlacement(workspaceDir, tmpDir);
+  return { hostRoot, workspaceDir, tmpDir };
+}
+
+function ensureHostDirs() {
+  if (!sharedHostDirs) sharedHostDirs = prepareMuseCliHostDirs();
+  return sharedHostDirs;
+}
+
+function removeWorkspaceDir(dir = sharedHostDirs?.workspaceDir) {
   if (!dir) return;
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch {
-    // Best-effort cleanup of an empty temp directory.
+    // Best-effort cleanup of an empty workspace directory. The sibling tmpDir
+    // is kept for reuse by the next host spawn.
   }
-  if (sharedWorkspaceDir === dir) sharedWorkspaceDir = null;
+  if (sharedHostDirs?.workspaceDir === dir) sharedHostDirs = null;
 }
 
 // Release the host-side session (`session/leave`) so evicted/discarded sessions
@@ -156,6 +196,16 @@ export class MuseCliHost {
     }
     this.sessions.set(key, entry);
     return entry;
+  }
+
+  /** Read the host's last-observed subscription usage (`usage/read`, never a turn). */
+  async readUsage() {
+    try {
+      return await this.client.readUsage();
+    } catch (error) {
+      if (error?.name === "MuseHostDiedError") this.invalidate();
+      throw error;
+    }
   }
 
   async close() {
@@ -221,18 +271,25 @@ function throwIfAborted(signal) {
 
 async function spawnSharedHost() {
   const { MuseClient } = await loadMuseSdk();
-  const workspaceRoot = ensureWorkspaceDir();
+  const dirs = ensureHostDirs();
   const client = await MuseClient.spawn({
     ...(MUSE_CLI_CONFIG.binary ? { museBin: MUSE_CLI_CONFIG.binary } : {}),
+    // "serve" is required: without the subcommand `muse` starts the interactive
+    // TUI, which exits 0 (cleanShutdown) on piped stdio before initialize.
     args: [...MUSE_CLI_SERVE_ARGS],
-    cwd: workspaceRoot,
-    env: buildMuseCliChildEnv(),
+    cwd: dirs.workspaceDir,
+    env: {
+      ...buildMuseCliChildEnv(),
+      TMPDIR: dirs.tmpDir,
+      TEMP: dirs.tmpDir,
+      TMP: dirs.tmpDir,
+    },
     clientInfo: { ...CLIENT_INFO },
     capabilities: { ...SPAWN_CAPABILITIES },
     shutdownTimeoutMs: MUSE_CLI_CONFIG.shutdownTimeoutMs,
     signal: AbortSignal.timeout(MUSE_CLI_CONFIG.startupTimeoutMs),
   });
-  const host = new MuseCliHost(client, workspaceRoot);
+  const host = new MuseCliHost(client, dirs.workspaceDir);
   host.onInvalidate = (deadHost) => {
     if (sharedHost === deadHost) {
       sharedHost = null;
@@ -257,6 +314,12 @@ export function ensureMuseCliHost() {
     });
   }
   return sharedHostPromise;
+}
+
+/** Read subscription usage (`usage/read`) from the shared host without a model turn. */
+export async function readMuseCliUsage() {
+  const host = await ensureMuseCliHost();
+  return host.readUsage();
 }
 
 /** Test-only reset: closes any spawned host and removes the temp workspace. */
