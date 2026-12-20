@@ -282,6 +282,10 @@ const LIVE_MODEL_RESOLVERS = {
     return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
   },
   muse: async (conn, options) => {
+    if (isMuseCliConnection(conn)) {
+      const result = await resolveMuseCliModels({ signal: options?.signal });
+      return result.models.length ? { models: result.models } : null;
+    }
     const proxyOptions = await resolveListingProxyOptions(conn, options);
     if (!proxyOptions) return null;
     const result = await resolveMuseModels(
@@ -319,13 +323,6 @@ const LIVE_MODEL_RESOLVERS = {
     const result = await resolveCommandCodeModels();
     if (!result?.models?.length) return null;
     return { models: result.models.map(({ id, name }) => ({ id, name })) };
-  },
-  // `muse` connections using the local Muse Code CLI list models over MSP; HTTP
-  // connections keep the static registry catalog here (null = no live override).
-  muse: async (conn) => {
-    if (!isMuseCliConnection(conn)) return null;
-    const models = await resolveMuseCliModels();
-    return models.length ? { models } : null;
   },
 };
 

@@ -243,10 +243,11 @@ const PROVIDER_MODELS_CONFIG = {
       // Local Muse Code CLI connections hold no API key and use no HTTP proxy:
       // list via the shared `muse serve` host over MSP.
       if (isMuseCliConnection(connection)) {
-        const models = await resolveMuseCliModels();
+        const result = await resolveMuseCliModels({ forceRefresh: true });
+        if (result.models.length) return { models: result.models };
         return {
-          models: models.length ? models : getStaticProviderModels("muse"),
-          ...(models.length ? {} : { warning: "Muse Code CLI returned no live models; using static catalog." }),
+          models: getStaticProviderModels("muse"),
+          warning: result.warning || "Muse Code CLI returned no live models; using static catalog.",
         };
       }
       const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});

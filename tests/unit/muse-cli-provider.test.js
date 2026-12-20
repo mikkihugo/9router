@@ -5,10 +5,11 @@
 import fs from "node:fs";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { spawnMock, listModelsMock, closeMock } = vi.hoisted(() => ({
+const { spawnMock, listModelsMock, closeMock, getProviderConnectionsMock } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
   listModelsMock: vi.fn(),
   closeMock: vi.fn(),
+  getProviderConnectionsMock: vi.fn(async () => []),
 }));
 
 vi.mock("@muse-code/sdk", () => ({
@@ -36,10 +37,18 @@ vi.mock("@/lib/usageDb.js", () => ({
   saveUsageStats: vi.fn(async () => {}),
 }));
 
+vi.mock("@/lib/localDb", () => ({
+  getProviderConnections: getProviderConnectionsMock,
+  getCombos: vi.fn(async () => []),
+  getCustomModels: vi.fn(async () => []),
+  getModelAliases: vi.fn(async () => ({})),
+}));
+
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const { resolveTransport } = await import("../../open-sse/services/provider.js");
 const { resetMuseCliHostForTests } = await import("../../open-sse/services/museCliHost.js");
-const { resolveMuseCliModels } = await import("../../open-sse/services/museCliModels.js");
+const { resolveMuseCliModels, clearMuseCliModelCache } = await import("../../open-sse/services/museCliModels.js");
+const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 const { MUSE_CLI_CONFIG } = await import("../../open-sse/config/runtimeConfig.js");
 const { MUSE_CLI_TRANSPORT, isMuseCliConnection } = await import("../../open-sse/services/museCli.js");
 
@@ -112,6 +121,8 @@ describe("muse-cli transport selection", () => {
 describe("muse-cli text-only execution (mocked SDK)", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    getProviderConnectionsMock.mockResolvedValue([]);
+    clearMuseCliModelCache();
     await resetMuseCliHostForTests();
   });
 
@@ -314,7 +325,7 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(spawnMock).toHaveBeenCalledWith(expect.objectContaining({
       args: expect.arrayContaining(["serve"]),
     }));
-    expect(live).toEqual([{
+    expect(live.models).toEqual([{
       id: "muse-spark-1.3",
       name: "Muse Spark 1.3",
       contextLength: 1000000,
@@ -322,11 +333,37 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       thinking_levels: ["low", "high", "max"],
     }]);
 
+    clearMuseCliModelCache();
     await resetMuseCliHostForTests();
     spawnMock.mockRejectedValue(new Error("muse binary not found"));
-    const fallback = await resolveMuseCliModels();
-    expect(fallback.length).toBeGreaterThan(0);
-    expect(fallback.some((m) => m.id === "muse-spark-1.3")).toBe(true);
+    const failed = await resolveMuseCliModels();
+    expect(failed.models).toEqual([]);
+    expect(failed.warning).toContain("muse binary not found");
+
+    // /v1/models serves the static muse catalog when the CLI listing fails.
+    getProviderConnectionsMock.mockResolvedValue([{
+      id: "conn-muse-cli",
+      provider: "muse",
+      isActive: true,
+      providerSpecificData: { authMode: "muse-cli" },
+    }]);
+    const published = await buildModelsList(["llm"]);
+    expect(published.some((m) => m.id === "muse/muse-spark-1.3")).toBe(true);
+  });
+
+  it("remembers a failed CLI listing for the base 60 s cooldown instead of respawning per request", async () => {
+    spawnMock.mockRejectedValue(new Error("muse binary not found"));
+
+    const first = await resolveMuseCliModels();
+    const second = await resolveMuseCliModels();
+
+    expect(first.warning).toContain("muse binary not found");
+    expect(second.warning).toBe(first.warning);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+
+    clearMuseCliModelCache();
+    await resolveMuseCliModels();
+    expect(spawnMock).toHaveBeenCalledTimes(2);
   });
 
   it("probes models with every restrictive flag, an empty non-CWD workspace, and the shared turn host", async () => {
@@ -336,7 +373,7 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       models: [{ modelId: "muse-spark-1.3", displayLabel: "Muse Spark 1.3" }],
     });
 
-    const models = await resolveMuseCliModels();
+    const { models } = await resolveMuseCliModels();
     expect(models.map((m) => m.id)).toEqual(["muse-spark-1.3"]);
 
     const result = await handleChatCore({
@@ -379,11 +416,21 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       });
 
       const startedAt = Date.now();
-      const models = await resolveMuseCliModels();
+      const timedOut = await resolveMuseCliModels();
 
       expect(Date.now() - startedAt).toBeLessThan(1000);
-      expect(models.some((m) => m.id === "muse-spark-1.3")).toBe(true);
+      expect(timedOut.models).toEqual([]);
+      expect(timedOut.warning).toContain("timed out");
       expect(closeWedged).toHaveBeenCalledTimes(1);
+
+      getProviderConnectionsMock.mockResolvedValue([{
+        id: "conn-muse-cli",
+        provider: "muse",
+        isActive: true,
+        providerSpecificData: { authMode: "muse-cli" },
+      }]);
+      const published = await buildModelsList(["llm"]);
+      expect(published.some((m) => m.id === "muse/muse-spark-1.3")).toBe(true);
 
       // The wedged host was invalidated, so the next turn spawns a fresh host.
       mockSdkSession({ turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }) });

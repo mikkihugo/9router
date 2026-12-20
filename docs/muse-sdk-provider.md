@@ -116,7 +116,7 @@ No impersonation, captured client payloads, or tool renaming is used.
 | Empty text prompt | HTTP 400 `"muse-cli requires a non-empty text prompt"` |
 | `muse` missing / not signed in, SDK missing, handshake or `turn/start` failure | HTTP 502 JSON `muse-cli: <cause>` before streaming |
 | Mid-turn `terminal: "failed"` or host death after streaming starts | SSE `error` frame (`status: 502`) + `[DONE]`, never a fake `finish_reason: "stop"`; non-streaming clients receive HTTP 502 JSON |
-| `model/list` fails or returns no rows | Falls back to the static `muse` catalog |
+| `model/list` fails or returns no rows | Failure remembered for 60 s (`FAILURE_COOLDOWN_MS`, shared with base `museModels.js`); `/v1/models` and the dashboard fall back to the static `muse` catalog (successful listings are cached for 5 min) |
 
 ## Not supported in phase 1
 
