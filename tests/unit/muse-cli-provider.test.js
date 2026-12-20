@@ -530,6 +530,8 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       // tick-to-tick comparison must KEEP this live workspace.
       const clockSkewed = writeOwner("workspace-skewed", { pid: process.pid, startTicks: readStartTicks(process.pid), startedAtMs: 1_600_000_000_000, hostname: os.hostname() }, hourAgo);
       const unknownTicks = writeOwner("workspace-unknown-ticks", { pid: process.pid, hostname: os.hostname() }, hourAgo);
+      // Explicit JSON null must NOT coerce to tick 0 (Number(null) === 0).
+      const nullTicks = writeOwner("workspace-null-ticks", { pid: process.pid, startTicks: null, hostname: os.hostname() }, hourAgo);
       const dead = writeOwner("workspace-dead", { pid: deadPid, startTicks: 1, hostname: os.hostname() }, hourAgo);
       const reused = writeOwner("workspace-reused", { pid: process.pid, startTicks: readStartTicks(process.pid) + 100_000, hostname: os.hostname() }, hourAgo);
       const youngOwnerless = writeOwner("workspace-young", null);
@@ -537,11 +539,18 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       const orphanSidecar = path.join(hostRoot, "workspace-orphan.owner.json");
       fs.writeFileSync(orphanSidecar, JSON.stringify({ pid: deadPid, startTicks: 1, hostname: os.hostname() }));
       const symlinkSidecar = path.join(hostRoot, "workspace-sym.owner.json");
+      const oldTempSidecar = path.join(hostRoot, "workspace-old.owner.json.4242.111.tmp");
+      const youngTempSidecar = path.join(hostRoot, "workspace-young.owner.json.4242.222.tmp");
+      const symlinkTempSidecar = path.join(hostRoot, "workspace-sym.owner.json.4242.333.tmp");
+      fs.writeFileSync(oldTempSidecar, "{}");
+      fs.writeFileSync(youngTempSidecar, "{}");
+      fs.utimesSync(oldTempSidecar, dayAgo, dayAgo);
       const other = path.join(hostRoot, "other-dir");
       fs.mkdirSync(other);
       const file = path.join(hostRoot, "workspace-notes.txt");
       fs.writeFileSync(file, "keep");
       fs.symlinkSync(file, symlinkSidecar);
+      fs.symlinkSync(file, symlinkTempSidecar);
 
       sweepStaleMuseWorkspaces(hostRoot);
 
@@ -549,6 +558,10 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       expect(fs.existsSync(`${live}.owner.json`)).toBe(true);
       expect(fs.existsSync(clockSkewed)).toBe(true);
       expect(fs.existsSync(unknownTicks)).toBe(true);
+      expect(fs.existsSync(nullTicks)).toBe(true);
+      expect(fs.existsSync(oldTempSidecar)).toBe(false);
+      expect(fs.existsSync(youngTempSidecar)).toBe(true);
+      expect(fs.existsSync(symlinkTempSidecar)).toBe(true);
       expect(fs.existsSync(dead)).toBe(false);
       expect(fs.existsSync(`${dead}.owner.json`)).toBe(false);
       expect(fs.existsSync(reused)).toBe(false);
@@ -618,11 +631,25 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
       expect(stopBackgroundRefresh).not.toHaveBeenCalled();
       expect(closeMuseHost).toHaveBeenCalledTimes(1);
 
-      const failingStop = createShutdownHandler({
-        getStopBackgroundRefresh: () => () => { throw new Error("db close failed"); },
-        closeMuseHost: async () => { throw new Error("host already gone"); },
-      });
-      await expect(failingStop()).resolves.toBeUndefined();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const failingStop = createShutdownHandler({
+          getStopBackgroundRefresh: () => () => {
+            throw Object.assign(new Error("db close failed via http://alice:s3cr3t@db.internal"), { code: "ECONNREFUSED" });
+          },
+          closeMuseHost: async () => { throw new Error("host close leaked http://bob:topsecret@proxy.internal"); },
+        });
+        await expect(failingStop()).resolves.toBeUndefined();
+        const logged = warn.mock.calls.map((args) => args.join(" ")).join("\n");
+        expect(warn).toHaveBeenCalledTimes(2);
+        expect(logged).toContain("[Shutdown]");
+        expect(logged).toContain("ECONNREFUSED");
+        expect(logged).not.toContain("s3cr3t");
+        expect(logged).not.toContain("topsecret");
+        expect(logged).not.toContain("db.internal");
+      } finally {
+        warn.mockRestore();
+      }
     } finally {
       http.createServer = origCreateServer;
       delete require.cache[customServerPath];

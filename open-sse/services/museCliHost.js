@@ -34,6 +34,7 @@ const CHILD_TMP_DIR_NAME = "tmp";
 const PRIVATE_DIR_MODE = 0o700;
 const OWNER_SIDECAR_SUFFIX = ".owner.json";
 const STALE_OWNERLESS_WORKSPACE_AGE_MS = 24 * 60 * 60 * 1000;
+const STALE_OWNER_TMP_AGE_MS = 60 * 60 * 1000;
 
 // Exact env vars forwarded to `muse serve` (SDK `env` REPLACES the child env).
 // Covers binary lookup, locale, temp dir, TLS trust-root paths, and the CLI's own sign-in/config dirs
@@ -150,9 +151,12 @@ function workspaceOwnerPath(workspaceDir) {
 // atomically (same-dir temp file + rename, mode 0600) so a crash mid-write never
 // leaves a truncated owner record that a later sweep could misread.
 function writeWorkspaceOwner(workspaceDir) {
+  const startTicks = readLinuxProcessStartTicks(process.pid);
   const owner = {
     pid: process.pid,
-    startTicks: readLinuxProcessStartTicks(process.pid),
+    // Omit startTicks entirely when unknown — never serialize null, which would
+    // coerce to tick 0 under Number(null).
+    ...(startTicks !== null ? { startTicks } : {}),
     hostname: os.hostname(),
   };
   const target = workspaceOwnerPath(workspaceDir);
@@ -218,14 +222,20 @@ function isReclaimableWorkspace(dir, now, maxOwnerlessAgeMs) {
   const pid = Number(owner.pid);
   if (!isPidAlive(pid)) return true;
   const actualTicks = readLinuxProcessStartTicks(pid);
-  const recordedTicks = Number(owner.startTicks);
-  return Number.isFinite(recordedTicks) && actualTicks !== null && actualTicks !== recordedTicks;
+  // Only an explicit finite number counts as known: Number(null) === 0 and
+  // Number(undefined) === NaN must both fall back to KEEP for a live pid.
+  const recordedTicks = typeof owner.startTicks === "number" && Number.isFinite(owner.startTicks) && owner.startTicks >= 0
+    ? owner.startTicks
+    : null;
+  return recordedTicks !== null && actualTicks !== null && actualTicks !== recordedTicks;
 }
 
 // Remove workspace-* directories whose owner is provably gone (dead/reused pid,
-// or ownerless and older than 24 h), plus orphaned workspace-*.owner.json
-// regular files whose directory is already gone. Live processes' workspaces,
-// remote-host workspaces, symlinks, other files, and tmp/ are never removed.
+// or ownerless and older than 24 h), orphaned workspace-*.owner.json regular
+// files whose directory is already gone, and stale workspace-*.owner.json.*.tmp
+// regular files older than 1 h (a crashed atomic write). Live processes'
+// workspaces, remote-host workspaces, young temp files, symlinks, other files,
+// and tmp/ are never removed.
 export function sweepStaleMuseWorkspaces(hostRoot, { now = Date.now(), maxOwnerlessAgeMs = STALE_OWNERLESS_WORKSPACE_AGE_MS } = {}) {
   let entries;
   try {
@@ -234,15 +244,21 @@ export function sweepStaleMuseWorkspaces(hostRoot, { now = Date.now(), maxOwnerl
     return;
   }
   for (const entry of entries) {
-    if (entry.isFile() && entry.name.startsWith(WORKSPACE_PREFIX) && entry.name.endsWith(OWNER_SIDECAR_SUFFIX)) {
-      const orphanSidecar = path.join(hostRoot, entry.name);
-      const workspaceName = entry.name.slice(0, -OWNER_SIDECAR_SUFFIX.length);
+    if (entry.isFile() && entry.name.startsWith(WORKSPACE_PREFIX)) {
+      const filePath = path.join(hostRoot, entry.name);
       try {
-        if (!fs.existsSync(path.join(hostRoot, workspaceName))) {
-          fs.rmSync(orphanSidecar, { force: true });
+        if (entry.name.endsWith(OWNER_SIDECAR_SUFFIX)) {
+          const workspaceName = entry.name.slice(0, -OWNER_SIDECAR_SUFFIX.length);
+          if (!fs.existsSync(path.join(hostRoot, workspaceName))) {
+            fs.rmSync(filePath, { force: true });
+          }
+        } else if (entry.name.endsWith(".tmp") && entry.name.includes(`${OWNER_SIDECAR_SUFFIX}.`)) {
+          if (now - fs.statSync(filePath).mtimeMs > STALE_OWNER_TMP_AGE_MS) {
+            fs.rmSync(filePath, { force: true });
+          }
         }
       } catch {
-        // Best-effort orphan sidecar cleanup.
+        // Best-effort orphan sidecar/temp cleanup.
       }
       continue;
     }

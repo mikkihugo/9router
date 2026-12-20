@@ -16,6 +16,14 @@ process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
 let backgroundRefreshStarted = false;
 let stopBackgroundRefresh = null;
 
+// Category-only error label for logs: validated name/code tokens only, never
+// error.message (which can embed proxy URLs or credentials).
+function describeErrorCategory(error) {
+  const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/i.test(error.code) ? error.code : null;
+  const name = typeof error?.name === "string" && /^[A-Za-z0-9_]+Error$/.test(error.name) ? error.name : "Error";
+  return code ? `${name} (${code})` : name;
+}
+
 // Build the SIGINT/SIGTERM handler independently of backgroundTokenRefresh so
 // the Muse CLI host is closed even when backgroundTokenRefresh fails to load
 // (e.g. the published standalone CLI, which has no src/ directory).
@@ -23,13 +31,13 @@ function createShutdownHandler({ getStopBackgroundRefresh, closeMuseHost }) {
   return async () => {
     try {
       getStopBackgroundRefresh?.()?.();
-    } catch {
-      /* ignore */
+    } catch (error) {
+      console.warn("[Shutdown] backgroundTokenRefresh stop failed:", describeErrorCategory(error));
     }
     try {
       await closeMuseHost?.();
-    } catch {
-      /* best-effort muse host shutdown */
+    } catch (error) {
+      console.warn("[Shutdown] muse host close failed:", describeErrorCategory(error));
     }
   };
 }
@@ -41,7 +49,9 @@ function startBackgroundTokenRefreshFromCustomServer() {
     getStopBackgroundRefresh: () => stopBackgroundRefresh,
     closeMuseHost: () => import(pathToFileURL(path.join(__dirname, "open-sse", "services", "museCliHost.js")).href)
       .then((hostMod) => hostMod.closeMuseCliHost())
-      .catch(() => { /* best-effort muse host shutdown */ }),
+      .catch((error) => {
+        console.warn("[Shutdown] muse host load/close failed:", describeErrorCategory(error));
+      }),
   });
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);

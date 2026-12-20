@@ -105,12 +105,16 @@ No impersonation, captured client payloads, or tool renaming is used.
   no `USER_HZ`/`btime` conversion and is immune to NTP/clock steps; when ticks
   are unknown on either side, a live pid is always KEPT), or when the directory
   has no valid owner record and is older than 24 h. Orphaned regular-file
-  `workspace-*.owner.json` sidecars whose directory is already gone are also
-  swept (symlinks are never followed). Workspaces owned by another hostname
-  (shared data dir) are left untouched. On shutdown, `custom-server.js`
-  registers its SIGINT/SIGTERM hook (`createShutdownHandler`, which calls
-  `closeMuseCliHost()`) independently of `backgroundTokenRefresh` import
-  success, and a lazy `process.once("exit")` hook removes the workspace
+  `workspace-*.owner.json` sidecars whose directory is already gone, plus stale
+  `workspace-*.owner.json.*.tmp` regular files older than 1 h (young temp files
+  and symlinks are never touched). `startTicks` is omitted when unknown and only
+  an explicit finite number counts as known (`null` never coerces to tick 0).
+  Workspaces owned by another hostname (shared data dir) are left untouched. On
+  shutdown, `custom-server.js` registers its SIGINT/SIGTERM hook
+  (`createShutdownHandler`, which calls `closeMuseCliHost()`) independently of
+  `backgroundTokenRefresh` import success, logs category-only `[Shutdown]`
+  warnings (validated error name/code, never message bodies) on shutdown
+  failures, and a lazy `process.once("exit")` hook removes the workspace
   synchronously. The `"serve"` subcommand is required: without it `muse` starts
   the interactive TUI and exits 0 (`cleanShutdown`) on piped stdio before
   answering `initialize`.
