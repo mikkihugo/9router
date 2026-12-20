@@ -50,11 +50,33 @@ export function getGroupKey(item, keyField) {
   }
 }
 
+// Short digest suffix that tells apart API-key groups whose name and mask
+// collide (same first 8 and last 4 characters). The digest is the bucket id
+// usageRepo already exposes, never the key itself.
+const API_KEY_ID_LABEL_LENGTH = 6;
+
+// Labels shared by more than one distinct apiKeyId, so those groups get the
+// id suffix and keep separate totals instead of being summed into one row.
+function findCollidingKeyLabels(data) {
+  const idsByLabel = new Map();
+  for (const item of data) {
+    if (!item.apiKeyId) continue;
+    const label = getGroupKey(item, "keyName");
+    if (!idsByLabel.has(label)) idsByLabel.set(label, new Set());
+    idsByLabel.get(label).add(item.apiKeyId);
+  }
+  return new Set([...idsByLabel].filter(([, ids]) => ids.size > 1).map(([label]) => label));
+}
+
 export function groupDataByKey(data, keyField) {
   if (!Array.isArray(data)) return [];
   const groups = {};
+  const collidingKeyLabels = keyField === "keyName" ? findCollidingKeyLabels(data) : new Set();
   data.forEach((item) => {
-    const gk = getGroupKey(item, keyField);
+    const label = getGroupKey(item, keyField);
+    const gk = collidingKeyLabels.has(label) && item.apiKeyId
+      ? `${label} #${item.apiKeyId.slice(0, API_KEY_ID_LABEL_LENGTH)}`
+      : label;
     if (!groups[gk]) {
       groups[gk] = {
         groupKey: gk,

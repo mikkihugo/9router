@@ -527,6 +527,9 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${redactUrlCredentials(err?.message)}`);
       }
+      // Keep the adapter's error type for callers, minus any proxy userinfo.
+      if (err && typeof err.message === "string") err.message = redactUrlCredentials(err.message);
+      if (err && typeof err.stack === "string") err.stack = redactUrlCredentials(err.stack);
       throw err;
     }
   }

@@ -56,4 +56,22 @@ describe("proxyFetch error redaction", () => {
       { connectionProxyEnabled: true, connectionProxyUrl: PROXY_WITH_CREDS, strictProxy: true },
     )).rejects.toThrow("[ProxyFetch] Proxy required but failed (strictProxy=true): adapter tunnel to http://***@127.0.0.1:3128 refused");
   });
+
+  it("redacts schemeless proxy userinfo from a non-strict adapter error and keeps its type", async () => {
+    class AdapterTunnelError extends Error {}
+    const directFetch = Object.assign(
+      vi.fn(async () => { throw new AdapterTunnelError("proxy alice:s3cr3t-proxy-pass@proxy.internal:3128 refused"); }),
+      { proxyCapable: true },
+    );
+
+    const failure = await proxyAwareFetch(
+      "https://api.example.com/v1/models",
+      { directFetch },
+      { connectionProxyEnabled: true, connectionProxyUrl: PROXY_WITH_CREDS },
+    ).catch((error) => error);
+
+    expect(failure).toBeInstanceOf(AdapterTunnelError);
+    expect(`${failure.message}\n${failure.stack}`).not.toMatch(/alice|s3cr3t/);
+    expect(failure.message).toBe("proxy ***@proxy.internal:3128 refused");
+  });
 });
