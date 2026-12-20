@@ -16,11 +16,13 @@
 import { spawn } from "node:child_process";
 import { MUSE_CLI_CONFIG } from "../../config/runtimeConfig.js";
 import { buildMuseCliChildEnv } from "../museCliHost.js";
+import { MUSE_CLI_AUTH_MODE } from "../museCli.js";
 import { FAILURE_COOLDOWN_MS } from "../museModels.js";
-import { describeFailure } from "../../utils/describeFailure.js";
+import { describeFailure, redactUrlCredentials } from "../../utils/describeFailure.js";
 import { parseResetTime, toFiniteNumber } from "./shared.js";
 
 export const MUSE_USAGE_TIMEOUT_MS = 15 * 1000;
+export const MUSE_USAGE_KILL_ESCALATION_MS = 1000;
 export const MUSE_USAGE_CACHE_TTL_MS = 60 * 1000;
 export const SUPPORTED_MUSE_USAGE_SCHEMA_VERSION = 1;
 
@@ -30,9 +32,12 @@ const MAX_CACHE_ENTRIES = 8;
 
 // Keyed by the configured CLI binary path; bounded so connection churn cannot grow it.
 const usageCache = new Map();
+// In-flight CLI spawns per binary so concurrent connections share one probe.
+const inFlight = new Map();
 
 export function clearMuseUsageCache() {
   usageCache.clear();
+  inFlight.clear();
 }
 
 function rememberUsage(key, result, ttlMs) {
@@ -45,8 +50,11 @@ function rememberUsage(key, result, ttlMs) {
 
 function cleanStatusDetail(value) {
   if (typeof value !== "string") return "";
-  // Strip control chars/newlines so a status string cannot forge log or UI lines.
-  return value.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, MAX_STATUS_DETAIL_LENGTH);
+  // Redact URL userinfo credentials, strip control chars/newlines, then cap length.
+  return redactUrlCredentials(value)
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .trim()
+    .slice(0, MAX_STATUS_DETAIL_LENGTH);
 }
 
 function percentQuota(window) {
@@ -156,17 +164,26 @@ function runMuseUsageCli({ spawnFn = spawn, timeoutMs = MUSE_USAGE_TIMEOUT_MS } 
     let settled = false;
     let killTimer = null;
 
+    const clearKillTimer = () => {
+      if (killTimer) clearTimeout(killTimer);
+      killTimer = null;
+    };
+
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
       fn(value);
     };
 
     const timer = setTimeout(() => {
       child.kill?.("SIGTERM");
-      killTimer = setTimeout(() => child.kill?.("SIGKILL"), 1000);
+      // Keep the SIGKILL timer alive after the timeout rejection so a child that
+      // ignores SIGTERM is still escalated; cleared once the child exits/closes.
+      killTimer = setTimeout(() => {
+        killTimer = null;
+        child.kill?.("SIGKILL");
+      }, MUSE_USAGE_KILL_ESCALATION_MS);
       killTimer.unref?.();
       finish(reject, makeTimeoutError(timeoutMs));
     }, timeoutMs);
@@ -177,8 +194,13 @@ function runMuseUsageCli({ spawnFn = spawn, timeoutMs = MUSE_USAGE_TIMEOUT_MS } 
     });
     // Drain stderr without retaining it: it may name accounts or proxy URLs.
     child.stderr?.on("data", () => {});
-    child.on("error", (error) => finish(reject, error));
-    child.on("close", (code) => {
+    child.once("exit", clearKillTimer);
+    child.once("error", (error) => {
+      clearKillTimer();
+      finish(reject, error);
+    });
+    child.once("close", (code) => {
+      clearKillTimer();
       if (settled) return;
       if (code !== 0) {
         finish(reject, new Error(`muse usage exited with code ${code}`));
@@ -190,15 +212,18 @@ function runMuseUsageCli({ spawnFn = spawn, timeoutMs = MUSE_USAGE_TIMEOUT_MS } 
 }
 
 /**
- * Read the signed-in Muse Code CLI's subscription quota (window + weekly).
- * @param {object} options - { spawnFn, timeoutMs, force, forceRefresh }
+ * Pay-as-you-go Model API keys (dev.meta.ai) are billed per token and carry no
+ * Muse Code subscription allowance; only OAuth or keyless `muse-cli` connections
+ * may read the local CLI's subscription quota.
  */
-export async function getMuseUsage(options = {}) {
-  const binary = MUSE_CLI_CONFIG.binary || "muse";
-  const bypassCache = options.forceRefresh === true || options.force === true;
-  const cached = !bypassCache ? usageCache.get(binary) : null;
-  if (cached && cached.expiresAt > Date.now()) return cached.result;
+function isMuseSubscriptionContext(options) {
+  return (
+    options.authType === "oauth" ||
+    options.providerSpecificData?.authMode === MUSE_CLI_AUTH_MODE
+  );
+}
 
+async function fetchMuseUsage(binary, options) {
   try {
     const stdout = await runMuseUsageCli(options);
     const usage = parseMuseUsageOutput(stdout);
@@ -217,5 +242,36 @@ export async function getMuseUsage(options = {}) {
     };
     if (!options.signal?.aborted) rememberUsage(binary, failure, FAILURE_COOLDOWN_MS);
     return failure;
+  }
+}
+
+/**
+ * Read the signed-in Muse Code CLI's subscription quota (window + weekly).
+ * OAuth connections assume the local CLI is signed in as the same Meta account
+ * (Low risk: quota display only; no model turn is started).
+ * @param {object} options - Connection context or { authType, providerSpecificData, spawnFn, timeoutMs, force, forceRefresh }
+ */
+export async function getMuseUsage(options = {}) {
+  if (!isMuseSubscriptionContext(options)) {
+    return {
+      plan: "Muse",
+      message: "Muse usage is only available for subscription/CLI connections; pay-as-you-go Model API keys have no subscription quota.",
+    };
+  }
+
+  const binary = MUSE_CLI_CONFIG.binary || "muse";
+  const bypassCache = options.forceRefresh === true || options.force === true;
+  const cached = !bypassCache ? usageCache.get(binary) : null;
+  if (cached && cached.expiresAt > Date.now()) return cached.result;
+
+  const existing = inFlight.get(binary);
+  if (existing) return existing;
+
+  const request = fetchMuseUsage(binary, options);
+  inFlight.set(binary, request);
+  try {
+    return await request;
+  } finally {
+    if (inFlight.get(binary) === request) inFlight.delete(binary);
   }
 }
