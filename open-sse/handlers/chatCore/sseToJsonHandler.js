@@ -3,6 +3,7 @@ import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { createErrorResult } from "../../utils/error.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { ResponsesJsonIdleTimeoutError } from "../../utils/responsesJsonIdleTimeout.js";
+import { redactUrlCredentials } from "../../utils/describeFailure.js";
 import { FORMATS } from "../../translator/formats.js";
 import { openAICompletionToClaudeMessage } from "../../translator/concerns/claudeMessage.js";
 import { PROVIDERS } from "../../config/providers.js";
@@ -184,6 +185,18 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
   return result;
 }
 
+const SAFE_ERROR_CATEGORY = /^[a-z0-9_.-]{1,64}$/i;
+
+// Category-safe failure message: redact URL userinfo, and never serialize the raw
+// upstream error object (which may carry stack traces or echoed request content).
+function describeResponsesFailure(error) {
+  if (typeof error?.message === "string" && error.message.trim()) {
+    return redactUrlCredentials(error.message);
+  }
+  const category = [error?.code, error?.type].find((value) => typeof value === "string" && SAFE_ERROR_CATEGORY.test(value));
+  return category ? `Responses upstream failed (${category})` : "Upstream Responses stream failed";
+}
+
 /**
  * Handle case: provider forced streaming but client wants JSON.
  * Supports both Codex/Responses API SSE and standard Chat Completions SSE.
@@ -213,6 +226,15 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
   if (isCodexResponsesApi) {
     try {
       const jsonResponse = await convertResponsesStreamToJson(providerResponse.body);
+      if (jsonResponse.status === "failed") {
+        const upstreamStatus = Number(jsonResponse.error?.status);
+        const status = Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599
+          ? upstreamStatus
+          : HTTP_STATUS.BAD_GATEWAY;
+        const message = describeResponsesFailure(jsonResponse.error);
+        appendLog({ status: `FAILED ${status}` });
+        return createErrorResult(status, message);
+      }
       if (onRequestSuccess) await onRequestSuccess();
 
       const usage = jsonResponse.usage || {};
