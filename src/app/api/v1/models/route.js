@@ -34,6 +34,8 @@ import {
   resolveKeyedOpenAiModels,
 } from "open-sse/services/keyedOpenAiModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { isMuseCliConnection } from "open-sse/services/museCli.js";
+import { resolveMuseCliModels } from "open-sse/services/museCliModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
@@ -280,6 +282,10 @@ const LIVE_MODEL_RESOLVERS = {
     return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
   },
   muse: async (conn, options) => {
+    if (isMuseCliConnection(conn)) {
+      const result = await resolveMuseCliModels({ signal: options?.signal });
+      return result.models.length ? { models: result.models } : null;
+    }
     const proxyOptions = await resolveListingProxyOptions(conn, options);
     if (!proxyOptions) return null;
     const result = await resolveMuseModels(

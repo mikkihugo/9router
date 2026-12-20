@@ -9,6 +9,7 @@ import {
 import { AI_PROVIDERS, APIKEY_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider } from "@/shared/constants/providers";
 import { normalizeProviderId, normalizeProviderSpecificData } from "@/lib/providerNormalization";
 import { toProviderConnectionResponse } from "@/lib/providerConnectionResponse";
+import { isMuseCliConnection } from "open-sse/services/museCli.js";
 
 export const dynamic = "force-dynamic";
 
@@ -117,7 +118,9 @@ export async function POST(request) {
     // key to paste. Without this, following such a provider's own setup notice returns 400.
     const apiKeySubstitute = AI_PROVIDERS[provider]?.apiKeyOptionalWith;
     const hasApiKeySubstitute = !!(apiKeySubstitute && body.providerSpecificData?.[apiKeySubstitute]);
-    if (!apiKey && provider !== "ollama-local" && !hasApiKeySubstitute) {
+    // Local Muse Code CLI connections hold no key; auth stays inside `muse` CLI.
+    const hasLocalCliAuth = provider === "muse" && isMuseCliConnection({ providerSpecificData: body.providerSpecificData });
+    if (!apiKey && provider !== "ollama-local" && !hasApiKeySubstitute && !hasLocalCliAuth) {
       return NextResponse.json({ error: `${isWebCookieProvider ? "Cookie value" : "API Key"} is required` }, { status: 400 });
     }
     const connectionName = name || displayName || AI_PROVIDERS[provider]?.name;

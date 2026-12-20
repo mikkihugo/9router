@@ -1,0 +1,495 @@
+// Offline tests for the `muse` provider's opt-in local Muse Code CLI transport
+// (`providerSpecificData.authMode === "muse-cli"`). Drives the real handleChatCore
+// routing, translation and stream pipeline with only `@muse-code/sdk` mocked —
+// no `muse` process, no network, no subscription tokens spent.
+import fs from "node:fs";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const { spawnMock, listModelsMock, closeMock, getProviderConnectionsMock } = vi.hoisted(() => ({
+  spawnMock: vi.fn(),
+  listModelsMock: vi.fn(),
+  closeMock: vi.fn(),
+  getProviderConnectionsMock: vi.fn(async () => []),
+}));
+
+vi.mock("@muse-code/sdk", () => ({
+  MuseClient: {
+    spawn: spawnMock,
+  },
+}));
+
+vi.mock("../../open-sse/utils/requestLogger.js", () => ({
+  createRequestLogger: async () => ({
+    logClientRawRequest: vi.fn(),
+    logRawRequest: vi.fn(),
+    logTargetRequest: vi.fn(),
+    logProviderResponse: vi.fn(),
+    logConvertedResponse: vi.fn(),
+    logError: vi.fn(),
+  }),
+}));
+
+vi.mock("@/lib/usageDb.js", () => ({
+  trackPendingRequest: vi.fn(() => ({ finish: vi.fn(), touch: vi.fn() })),
+  appendRequestLog: vi.fn(async () => {}),
+  saveRequestDetail: vi.fn(async () => {}),
+  saveRequestUsage: vi.fn(async () => {}),
+  saveUsageStats: vi.fn(async () => {}),
+}));
+
+vi.mock("@/lib/localDb", () => ({
+  getProviderConnections: getProviderConnectionsMock,
+  getCombos: vi.fn(async () => []),
+  getCustomModels: vi.fn(async () => []),
+  getModelAliases: vi.fn(async () => ({})),
+}));
+
+const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
+const { resolveTransport } = await import("../../open-sse/services/provider.js");
+const { resetMuseCliHostForTests } = await import("../../open-sse/services/museCliHost.js");
+const { resolveMuseCliModels, clearMuseCliModelCache } = await import("../../open-sse/services/museCliModels.js");
+const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
+const { MUSE_CLI_CONFIG } = await import("../../open-sse/config/runtimeConfig.js");
+const { MUSE_CLI_TRANSPORT, isMuseCliConnection } = await import("../../open-sse/services/museCli.js");
+
+const CLI_CREDENTIALS = () => ({
+  authType: "apikey",
+  apiKey: "",
+  connectionId: "conn-muse-cli",
+  providerSpecificData: { authMode: "muse-cli" },
+});
+
+function makeTurn({ deltas = [], terminal = "completed", error = null, usage = null } = {}) {
+  return {
+    turnId: "turn-1",
+    deltas: async function* () {
+      for (const delta of deltas) yield delta;
+    },
+    items: async function* () {},
+    completed: Promise.resolve({
+      kind: "completed",
+      params: { terminal, error, usage, finishReason: terminal === "completed" ? "stop" : undefined },
+    }),
+    interrupt: vi.fn(async () => ({})),
+    cancel: vi.fn(async () => ({})),
+  };
+}
+
+function mockSdkSession({ turn, models = [] } = {}) {
+  const sendUserTurn = vi.fn(async () => turn || makeTurn());
+  const setModel = vi.fn(async () => ({}));
+  const startSession = vi.fn(async () => ({
+    sessionId: "sess-1",
+    sendUserTurn,
+    setModel,
+    onApproval: vi.fn(),
+  }));
+  listModelsMock.mockResolvedValue({ models });
+  spawnMock.mockResolvedValue({
+    startSession,
+    listModels: listModelsMock,
+    close: closeMock,
+  });
+  return { startSession, sendUserTurn, setModel };
+}
+
+const silentLog = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+describe("muse-cli transport selection", () => {
+  it("selects the SDK transport for muse-cli connections regardless of client wire format", () => {
+    const creds = CLI_CREDENTIALS();
+    expect(resolveTransport("muse", "openai", creds)).toMatchObject({
+      format: "openai",
+      baseUrl: "muse-cli://sdk",
+    });
+    expect(resolveTransport("muse", "openai-responses", creds)).toMatchObject({
+      format: "openai",
+      baseUrl: "muse-cli://sdk",
+    });
+  });
+
+  it("keeps HTTP transports unchanged for API-key and OAuth muse connections", () => {
+    expect(resolveTransport("muse", "openai", { apiKey: "sk-test", providerSpecificData: {} })?.baseUrl)
+      .toBe("https://api.meta.ai/v1/chat/completions");
+    expect(resolveTransport("muse", "openai", { accessToken: "LLM|sub", providerSpecificData: {} })?.baseUrl)
+      .toBe("https://api.meta.ai/v1/chat/completions");
+    expect(resolveTransport("muse", "openai-responses", { accessToken: "LLM|sub", providerSpecificData: {} })?.baseUrl)
+      .toBe("https://api.meta.ai/v1/responses");
+  });
+});
+
+describe("muse-cli text-only execution (mocked SDK)", () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    getProviderConnectionsMock.mockResolvedValue([]);
+    clearMuseCliModelCache();
+    await resetMuseCliHostForTests();
+  });
+
+  it("streams agentMessage text deltas as OpenAI chat SSE and skips reasoning deltas", async () => {
+    const { sendUserTurn, startSession } = mockSdkSession({
+      turn: makeTurn({
+        deltas: [
+          { itemId: "item-1", delta: "Hello" },
+          { itemId: "item-1", field: "summary.0", delta: "secret reasoning" },
+          { itemId: "item-1", delta: " world" },
+        ],
+        usage: { inputTokens: 12, outputTokens: 4, cachedTokens: 0 },
+      }),
+    });
+
+    const result = await handleChatCore({
+      body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "Say hello" }] },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: "openai",
+      log: silentLog,
+    });
+
+    expect(result.success).toBe(true);
+    const sse = await result.response.text();
+    expect(startSession).toHaveBeenCalledWith(expect.objectContaining({
+      approvalMode: "denyUnmatched",
+      workspaceRoot: expect.any(String),
+    }));
+    expect(sendUserTurn).toHaveBeenCalledWith(expect.objectContaining({
+      input: [{ type: "text", text: expect.stringContaining("Say hello") }],
+    }));
+    expect(sse).toContain('"role":"assistant"');
+    expect(sse).toContain('"content":"Hello"');
+    expect(sse).toContain('"content":" world"');
+    expect(sse).not.toContain("secret reasoning");
+    expect(sse).toContain('"finish_reason":"stop"');
+    // 9router's passthrough stream adds BUFFER_TOKENS (2000) to prompt_tokens.
+    expect(sse).toContain('"prompt_tokens":2012');
+    expect(sse).toContain('"completion_tokens":4');
+    expect(sse.trim().endsWith("data: [DONE]")).toBe(true);
+  });
+
+  it("converts Responses client requests to an MSP prompt and streams Responses SSE back", async () => {
+    const { sendUserTurn } = mockSdkSession({
+      turn: makeTurn({ deltas: [{ itemId: "item-1", delta: "Pong" }] }),
+    });
+
+    const result = await handleChatCore({
+      body: {
+        model: "muse/muse-spark-1.3",
+        stream: true,
+        instructions: "Be terse",
+        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Ping" }] }],
+      },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: "openai-responses",
+      log: silentLog,
+    });
+
+    expect(result.success).toBe(true);
+    const sse = await result.response.text();
+    const prompt = sendUserTurn.mock.calls[0][0].input[0].text;
+    expect(prompt).toContain("Be terse");
+    expect(prompt).toContain("Ping");
+    expect(sse).toContain("response.output_text.delta");
+    expect(sse).toContain('"delta":"Pong"');
+    expect(sse).toContain("response.completed");
+  });
+
+  it("returns a JSON chat completion for non-streaming clients", async () => {
+    mockSdkSession({
+      turn: makeTurn({ deltas: [{ itemId: "item-1", delta: "Hello" }, { itemId: "item-1", delta: " world" }] }),
+    });
+
+    const result = await handleChatCore({
+      body: { model: "muse/muse-spark-1.3", stream: false, messages: [{ role: "user", content: "Say hello" }] },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: "openai",
+      log: silentLog,
+    });
+
+    expect(result.success).toBe(true);
+    const json = await result.response.json();
+    expect(json.object).toBe("chat.completion");
+    expect(json.choices[0].message).toEqual({ role: "assistant", content: "Hello world" });
+    expect(json.choices[0].finish_reason).toBe("stop");
+  });
+
+  it.each([
+    ["tool declarations", { messages: [{ role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "bash", parameters: { type: "object" } } }] }],
+    ["tool choice", { messages: [{ role: "user", content: "hi" }], tool_choice: "required" }],
+    ["tool result history", { messages: [{ role: "user", content: "hi" }, { role: "tool", tool_call_id: "call_1", content: "ok" }] }],
+    ["Responses function tools", { input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }], tools: [{ type: "function", name: "bash", parameters: { type: "object" } }] }],
+  ])("rejects requests with %s with HTTP 400 before spawning the SDK", async (_label, body) => {
+    const result = await handleChatCore({
+      body: { model: "muse/muse-spark-1.3", stream: true, ...body },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: body.input ? "openai-responses" : "openai",
+      log: silentLog,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe(400);
+    expect(result.error).toContain("tools not supported by muse-cli yet");
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("surfaces SDK host spawn failure as a 502 with the cause", async () => {
+    spawnMock.mockRejectedValue(new Error("Muse host exited (code 1): sign in required"));
+
+    const result = await handleChatCore({
+      body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: "openai",
+      log: silentLog,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe(502);
+    expect(result.error).toContain("muse-cli");
+    expect(result.error).toContain("sign in required");
+  });
+
+  it("surfaces mid-turn terminal failure as an error, never a fake stop", async () => {
+    mockSdkSession({
+      turn: makeTurn({
+        deltas: [],
+        terminal: "failed",
+        error: { kind: "modelError", message: "quota exhausted", retryable: true },
+      }),
+    });
+
+    const result = await handleChatCore({
+      body: { model: "muse/muse-spark-1.3", stream: false, messages: [{ role: "user", content: "hi" }] },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: "openai",
+      log: silentLog,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe(502);
+    expect(result.error).toContain("quota exhausted");
+  });
+
+  it("reuses one host across turns and respawns after the host dies", async () => {
+    let closeFirst;
+    const firstClosed = new Promise((resolve) => { closeFirst = resolve; });
+    const first = mockSdkSession({ turn: makeTurn({ deltas: [{ itemId: "i", delta: "one" }] }) });
+    spawnMock.mockResolvedValueOnce({
+      startSession: first.startSession,
+      listModels: listModelsMock,
+      close: closeMock,
+      closed: firstClosed,
+    });
+
+    const makeReq = () => handleChatCore({
+      body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: "openai",
+      log: silentLog,
+    });
+
+    await (await makeReq()).response.text();
+    await (await makeReq()).response.text();
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(first.startSession).toHaveBeenCalledTimes(1);
+
+    closeFirst();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    mockSdkSession({ turn: makeTurn({ deltas: [{ itemId: "i", delta: "two" }] }) });
+    await (await makeReq()).response.text();
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists models for muse-cli connections via the SDK catalog, falling back to static rows", async () => {
+    listModelsMock.mockResolvedValue({
+      models: [{
+        modelId: "muse-spark-1.3",
+        displayLabel: "Muse Spark 1.3",
+        contextLimit: 1000000,
+        outputLimit: 128000,
+        variants: ["low", "high", "max"],
+      }],
+    });
+    const live = await resolveMuseCliModels();
+    expect(spawnMock).toHaveBeenCalledWith(expect.objectContaining({
+      args: expect.arrayContaining(["serve"]),
+    }));
+    expect(live.models).toEqual([{
+      id: "muse-spark-1.3",
+      name: "Muse Spark 1.3",
+      contextLength: 1000000,
+      maxOutputTokens: 128000,
+      thinking_levels: ["low", "high", "max"],
+    }]);
+
+    clearMuseCliModelCache();
+    await resetMuseCliHostForTests();
+    spawnMock.mockRejectedValue(new Error("muse binary not found"));
+    const failed = await resolveMuseCliModels();
+    expect(failed.models).toEqual([]);
+    expect(failed.warning).toContain("muse binary not found");
+
+    // /v1/models serves the static muse catalog when the CLI listing fails.
+    getProviderConnectionsMock.mockResolvedValue([{
+      id: "conn-muse-cli",
+      provider: "muse",
+      isActive: true,
+      providerSpecificData: { authMode: "muse-cli" },
+    }]);
+    const published = await buildModelsList(["llm"]);
+    expect(published.some((m) => m.id === "muse/muse-spark-1.3")).toBe(true);
+  });
+
+  it("remembers a failed CLI listing for the base 60 s cooldown instead of respawning per request", async () => {
+    spawnMock.mockRejectedValue(new Error("muse binary not found"));
+
+    const first = await resolveMuseCliModels();
+    const second = await resolveMuseCliModels();
+
+    expect(first.warning).toContain("muse binary not found");
+    expect(second.warning).toBe(first.warning);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+
+    clearMuseCliModelCache();
+    await resolveMuseCliModels();
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("probes models with every restrictive flag, an empty non-CWD workspace, and the shared turn host", async () => {
+    const gatewayCwd = process.cwd();
+    const { sendUserTurn } = mockSdkSession({
+      turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }),
+      models: [{ modelId: "muse-spark-1.3", displayLabel: "Muse Spark 1.3" }],
+    });
+
+    const { models } = await resolveMuseCliModels();
+    expect(models.map((m) => m.id)).toEqual(["muse-spark-1.3"]);
+
+    const result = await handleChatCore({
+      body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] },
+      modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+      credentials: CLI_CREDENTIALS(),
+      connectionId: "conn-muse-cli",
+      sourceFormatOverride: "openai",
+      log: silentLog,
+    });
+    await result.response.text();
+
+    expect(sendUserTurn).toHaveBeenCalledTimes(1);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    const spawnOpts = spawnMock.mock.calls[0][0];
+    for (const flag of [
+      "serve",
+      "--trust-workspace",
+      "--disable-write",
+      "--disable-shell",
+      "--disable-request-user-input",
+      "--no-session-log",
+    ]) {
+      expect(spawnOpts.args).toContain(flag);
+    }
+    expect(typeof spawnOpts.cwd).toBe("string");
+    expect(spawnOpts.cwd).not.toBe(gatewayCwd);
+    expect(fs.readdirSync(spawnOpts.cwd)).toEqual([]);
+  });
+
+  it("bounds a wedged model/list call by catalogTimeoutMs, closes the host, and falls back to static models", async () => {
+    const previousTimeout = MUSE_CLI_CONFIG.catalogTimeoutMs;
+    MUSE_CLI_CONFIG.catalogTimeoutMs = 25;
+    try {
+      const closeWedged = vi.fn(async () => {});
+      spawnMock.mockResolvedValueOnce({
+        startSession: vi.fn(),
+        listModels: vi.fn(() => new Promise(() => {})),
+        close: closeWedged,
+      });
+
+      const startedAt = Date.now();
+      const timedOut = await resolveMuseCliModels();
+
+      expect(Date.now() - startedAt).toBeLessThan(1000);
+      expect(timedOut.models).toEqual([]);
+      expect(timedOut.warning).toContain("timed out");
+      expect(closeWedged).toHaveBeenCalledTimes(1);
+
+      getProviderConnectionsMock.mockResolvedValue([{
+        id: "conn-muse-cli",
+        provider: "muse",
+        isActive: true,
+        providerSpecificData: { authMode: "muse-cli" },
+      }]);
+      const published = await buildModelsList(["llm"]);
+      expect(published.some((m) => m.id === "muse/muse-spark-1.3")).toBe(true);
+
+      // The wedged host was invalidated, so the next turn spawns a fresh host.
+      mockSdkSession({ turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }) });
+      const result = await handleChatCore({
+        body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] },
+        modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+        credentials: CLI_CREDENTIALS(),
+        connectionId: "conn-muse-cli",
+        sourceFormatOverride: "openai",
+        log: silentLog,
+      });
+      await result.response.text();
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+    } finally {
+      MUSE_CLI_CONFIG.catalogTimeoutMs = previousTimeout;
+    }
+  }, 1000);
+
+  it("closes the evicted session when the session cache exceeds maxSessions", async () => {
+    const previousMax = MUSE_CLI_CONFIG.maxSessions;
+    MUSE_CLI_CONFIG.maxSessions = 1;
+    try {
+      const leaveA = vi.fn(async () => ({}));
+      const leaveB = vi.fn(async () => ({}));
+      const turn = makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] });
+      const startSession = vi.fn()
+        .mockResolvedValueOnce({ sessionId: "sess-a", sendUserTurn: vi.fn(async () => turn), setModel: vi.fn(), leave: leaveA })
+        .mockResolvedValueOnce({ sessionId: "sess-b", sendUserTurn: vi.fn(async () => turn), setModel: vi.fn(), leave: leaveB });
+      spawnMock.mockResolvedValue({ startSession, listModels: listModelsMock, close: closeMock });
+
+      const runFor = async (sessionId) => {
+        const body = { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] };
+        const res = await handleChatCore({
+          body,
+          modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+          credentials: CLI_CREDENTIALS(),
+          clientRawRequest: { endpoint: "/v1/chat/completions", headers: { "x-session-id": sessionId }, body },
+          connectionId: "conn-muse-cli",
+          sourceFormatOverride: "openai",
+          log: silentLog,
+        });
+        await res.response.text();
+      };
+
+      await runFor("conv-a");
+      expect(leaveA).not.toHaveBeenCalled();
+      await runFor("conv-b");
+
+      expect(startSession).toHaveBeenCalledTimes(2);
+      expect(leaveA).toHaveBeenCalledWith({ stop: true });
+      expect(leaveB).not.toHaveBeenCalled();
+    } finally {
+      MUSE_CLI_CONFIG.maxSessions = previousMax;
+    }
+  });
+
+  it("recognizes muse-cli only via providerSpecificData.authMode and keeps transport free of dead fields", () => {
+    expect(isMuseCliConnection({ authType: "muse-cli", providerSpecificData: {} })).toBe(false);
+    expect(isMuseCliConnection({ providerSpecificData: { authMode: "muse-cli" } })).toBe(true);
+    expect(MUSE_CLI_TRANSPORT).toEqual({ format: "openai", baseUrl: "muse-cli://sdk" });
+  });
+});

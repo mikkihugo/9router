@@ -25,6 +25,8 @@ import {
   isListingProxyUnusable,
   resolveKeyedOpenAiModels,
 } from "open-sse/services/keyedOpenAiModels.js";
+import { isMuseCliConnection } from "open-sse/services/museCli.js";
+import { resolveMuseCliModels } from "open-sse/services/museCliModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
@@ -238,6 +240,16 @@ function buildQoderModelsResolver(providerId) {
 const PROVIDER_MODELS_CONFIG = {
   muse: {
     customResolver: async (connection) => {
+      // Local Muse Code CLI connections hold no API key and use no HTTP proxy:
+      // list via the shared `muse serve` host over MSP.
+      if (isMuseCliConnection(connection)) {
+        const result = await resolveMuseCliModels({ forceRefresh: true });
+        if (result.models.length) return { models: result.models };
+        return {
+          models: getStaticProviderModels("muse"),
+          warning: result.warning || "Muse Code CLI returned no live models; using static catalog.",
+        };
+      }
       const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
       // Do not send the token directly (#4333); show the static list.
       if (isListingProxyUnusable(proxy)) {

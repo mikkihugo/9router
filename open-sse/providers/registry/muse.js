@@ -21,13 +21,13 @@ export default {
     textIcon: "MU",
     website: "https://muse.ai",
     notice: {
-      text: "Sign in with your Meta account (Muse Code subscription) or paste a Model API key from dev.meta.ai. Subscription keys are minted per account; Meta may train on contributor-tier data.",
+      text: "Sign in with your Meta account (Muse Code subscription), paste a Model API key from dev.meta.ai, or add a keyless Local Muse Code CLI connection that drives your signed-in `muse` CLI via @muse-code/sdk (text-only). Subscription keys are minted per account; Meta may train on contributor-tier data.",
       apiKeyUrl: "https://dev.meta.ai",
       signupUrl: "https://muse.ai",
     },
   },
   category: "oauth",
-  authModes: ["oauth", "apikey"],
+  authModes: ["oauth", "apikey", "muse-cli"],
   hasOAuth: true,
   transport: {
     baseUrl: "https://api.meta.ai/v1/chat/completions",
