@@ -449,6 +449,99 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     }
   }, 1000);
 
+  it("spawns muse serve with a curated env allow-list and no provider keys", async () => {
+    const planted = "FAKE_PROVIDER_API_KEY_FOR_MUSE_CLI_TEST";
+    process.env.FAKE_PROVIDER_API_KEY = planted;
+    process.env.LC_TEST_MUSE = "C.UTF-8";
+    try {
+      mockSdkSession({ turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }) });
+      const res = await handleChatCore({
+        body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] },
+        modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+        credentials: CLI_CREDENTIALS(),
+        connectionId: "conn-muse-cli",
+        sourceFormatOverride: "openai",
+        log: silentLog,
+      });
+      await res.response.text();
+
+      const spawnOpts = spawnMock.mock.calls[0][0];
+      expect(spawnOpts.env).toBeDefined();
+      expect(spawnOpts.env.PATH).toBe(process.env.PATH);
+      expect(spawnOpts.env.HOME).toBe(process.env.HOME);
+      expect(spawnOpts.env.LC_TEST_MUSE).toBe("C.UTF-8");
+      expect(spawnOpts.env).not.toHaveProperty("FAKE_PROVIDER_API_KEY");
+      expect(JSON.stringify(spawnOpts.env)).not.toContain(planted);
+    } finally {
+      delete process.env.FAKE_PROVIDER_API_KEY;
+      delete process.env.LC_TEST_MUSE;
+    }
+  });
+
+  it("awaits/catches the delta pump when the turn times out and deltas reject after interrupt", async () => {
+    const previousTimeout = MUSE_CLI_CONFIG.turnTimeoutMs;
+    MUSE_CLI_CONFIG.turnTimeoutMs = 20;
+    const unhandled = [];
+    const onUnhandled = (reason) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let rejectDeltas;
+      const turn = {
+        turnId: "turn-timeout",
+        deltas: () => ({
+          next: () => new Promise((_, reject) => { rejectDeltas = reject; }),
+          [Symbol.asyncIterator]() { return this; },
+        }),
+        completed: new Promise(() => {}),
+        interrupt: vi.fn(async () => {
+          setTimeout(() => rejectDeltas?.(new Error("stream failed after interrupt")), 0);
+          return {};
+        }),
+        cancel: vi.fn(async () => ({})),
+      };
+      mockSdkSession({ turn });
+
+      const res = await handleChatCore({
+        body: { model: "muse/muse-spark-1.3", stream: true, messages: [{ role: "user", content: "hi" }] },
+        modelInfo: { provider: "muse", model: "muse-spark-1.3" },
+        credentials: CLI_CREDENTIALS(),
+        connectionId: "conn-muse-cli",
+        sourceFormatOverride: "openai",
+        log: silentLog,
+      });
+      const sse = await res.response.text();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(turn.interrupt).toHaveBeenCalled();
+      expect(sse).toContain("timed out");
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+      MUSE_CLI_CONFIG.turnTimeoutMs = previousTimeout;
+    }
+  }, 2000);
+
+  it("does not close the host or cool down when the caller aborts model listing", async () => {
+    const close = vi.fn(async () => {});
+    const listModels = vi.fn(() => new Promise(() => {}));
+    spawnMock.mockResolvedValue({ startSession: vi.fn(), listModels, close });
+
+    const controller = new AbortController();
+    const pending = resolveMuseCliModels({ signal: controller.signal });
+    controller.abort(new Error("caller aborted listing"));
+    const aborted = await pending;
+
+    expect(aborted.models).toEqual([]);
+    expect(close).not.toHaveBeenCalled();
+
+    // No failure cooldown was recorded: an immediate retry uses the same live host.
+    listModels.mockResolvedValueOnce({ models: [{ modelId: "muse-spark-1.3", displayLabel: "Muse Spark 1.3" }] });
+    const retry = await resolveMuseCliModels();
+    expect(retry.models.map((m) => m.id)).toEqual(["muse-spark-1.3"]);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("closes the evicted session when the session cache exceeds maxSessions", async () => {
     const previousMax = MUSE_CLI_CONFIG.maxSessions;
     MUSE_CLI_CONFIG.maxSessions = 1;

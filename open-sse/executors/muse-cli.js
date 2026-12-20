@@ -204,6 +204,9 @@ function createTurnStream({ turn, session, model, prompt, signal, release, onHos
           streamedText += text;
           emitText(text);
         });
+        // Mark handled up front: if the turn times out (or turn.completed rejects)
+        // before deltas() settles, a later rejection must not go unhandled.
+        pump.catch(() => {});
         const outcome = await awaitTurnWithTimeout(turn, interrupt);
         if (closed || signal?.aborted) {
           await pump.catch(() => {});
