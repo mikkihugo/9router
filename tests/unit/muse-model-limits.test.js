@@ -264,6 +264,34 @@ describe("Muse reasoning token limits", () => {
     expect(published.find((model) => model.id === "muse/muse-spark-1.2")?.thinking_levels).toEqual(xhighTiers);
   });
 
+  it("test_thinking_levels_when_unknown_muse_model_queried_defaults_to_xhigh_without_max", () => {
+    const xhighTiers = ["none", "minimal", "low", "medium", "high", "xhigh"];
+    expect(getThinkingLevels("muse", "muse-wonder-2.0")).toEqual(xhighTiers);
+    expect(getThinkingLevels("muse", "muse-wonder-2.0-contributor")).toEqual(xhighTiers);
+    expect(getThinkingLevels("muse", "muse-spark-1.4")).toEqual(xhighTiers);
+    expect(getThinkingLevels("muse", "muse-ember-2.0")).toEqual(xhighTiers);
+    for (const id of ["muse-wonder-1.0-contributor", "muse-wonder-full-1.0", "muse-ember-1.1", "muse-spark-1.3-contributor"]) {
+      expect(getThinkingLevels("muse", id)).toContain("max");
+    }
+  });
+
+  it("test_capabilities_when_meta_catalog_bucket_queried_keeps_cli_catalog_limits", () => {
+    // Guard against a future muse -> meta PROVIDER_ALIASES entry: models.dev's
+    // meta bucket carries different limits (e.g. Ember 1048576/524288) and must
+    // not overwrite the CLI-verified 1007997/128000.
+    setCatalogSource({
+      getModalities: () => null,
+      getLimits: (provider) => (provider === "meta" ? { contextWindow: 1048576, maxOutput: 524288 } : null),
+    });
+    try {
+      for (const id of ["muse-ember-1.1", "muse-wonder-1.0", "muse-spark-1.3"]) {
+        expect(getCapabilitiesForModel("muse", id, "meta")).toMatchObject(EXPECTED_LIMITS);
+      }
+    } finally {
+      setCatalogSource(null);
+    }
+  });
+
   it("test_is_muse_reasoning_model_when_non_reasoning_or_lookalike_ids_rejected", () => {
     const nonReasoningIds = [
       "muse-image-1.0",

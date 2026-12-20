@@ -1008,7 +1008,12 @@ export function getCapabilitiesForModel(provider, model, catalogProvider = provi
   // (listed in the static registry or discovered live). Other providers (e.g.
   // OpenCode's muse-spark-*-free) keep their own pattern/catalog limits.
   if (provider === "muse" && isMuseReasoningModel(baseModel)) {
-    return refine(MUSE_REASONING_CAPABILITIES, catalogProvider, model, provider);
+    // Never read models.dev's "meta" bucket here: a future muse -> meta
+    // PROVIDER_ALIASES entry must not overwrite the CLI-verified limits with
+    // Meta's differing models.dev numbers (e.g. Ember 1048576/524288). Local
+    // "muse" catalog deltas and custom caps still refine via refine().
+    const museCatalogProvider = catalogProvider === "meta" ? null : catalogProvider;
+    return refine(MUSE_REASONING_CAPABILITIES, museCatalogProvider, model, provider);
   }
 
   // 2. Canonical exact, then catalog overlay so provider-scoped models.dev

@@ -509,6 +509,14 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
   stripAll(body);
+  // Meta rejects reasoning_effort:"none" with HTTP 400 on Chat Completions for
+  // Wonder, Spark and Ember (dev.meta.ai/docs/reasoning). Omit the parameter so
+  // the request runs at the model's default effort instead; the Responses wire
+  // already omits reasoning for "none".
+  if (provider === "muse" && fmt === "openai" && cfg.mode === "none" && caps.thinkingCanDisable !== false) {
+    delete body.reasoning_effort;
+    return body;
+  }
   applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), targetFormat);
   return body;
 }
