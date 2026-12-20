@@ -42,7 +42,7 @@ function expectFailed(ctx, result, status) {
 
 describe("non-streaming SSE errors", () => {
   it.each([
-    [undefined, 502], [403, 403], ["429", 429], [503, 503],
+    [undefined, 502], [401, 502], [403, 502], ["429", 429], [503, 503],
     [399, 502], [600, 502], [503.5, 502], ["invalid", 502],
   ])("maps upstream status %s to HTTP %s without success side effects", async (upstreamStatus, status) => {
     const ctx = context(sse([{ error: { status: upstreamStatus, message: "Upstream failed" } }]));
