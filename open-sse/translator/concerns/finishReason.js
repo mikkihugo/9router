@@ -1,6 +1,6 @@
 // Concern #6: finish_reason / stop_reason mapping.
 // One entry per direction; switch by special format, default handles common providers.
-import { OPENAI_FINISH, CLAUDE_STOP, GEMINI_FINISH } from "../schema/finishReasons.js";
+import { OPENAI_FINISH, CLAUDE_STOP, GEMINI_FINISH, RESPONSES_STATUS, RESPONSES_INCOMPLETE_REASON } from "../schema/finishReasons.js";
 
 // upstream finish/stop reason → OpenAI finish_reason
 export function toOpenAIFinish(reason, format) {
@@ -65,4 +65,20 @@ export function fromOpenAIFinish(reason, format) {
     default:
       return reason;
   }
+}
+
+// Responses API terminal status + incomplete_details.reason → OpenAI finish_reason.
+// OpenAI Chat clients only accept stop | length | tool_calls | content_filter | function_call;
+// passing Responses statuses ("in_progress", "incomplete", "failed") through breaks them.
+// Logs only the status/reason category — never response content or provider payloads.
+export function fromResponsesTerminalStatus({ status, incompleteReason, hasToolCalls = false }) {
+  if (status === RESPONSES_STATUS.COMPLETED || status === "done") {
+    return hasToolCalls ? OPENAI_FINISH.TOOL_CALLS : OPENAI_FINISH.STOP;
+  }
+  if (status === RESPONSES_STATUS.INCOMPLETE) {
+    if (incompleteReason === RESPONSES_INCOMPLETE_REASON.MAX_OUTPUT_TOKENS) return OPENAI_FINISH.LENGTH;
+    if (incompleteReason === RESPONSES_INCOMPLETE_REASON.CONTENT_FILTER) return OPENAI_FINISH.CONTENT_FILTER;
+  }
+  console.warn(`[Translator] Unmapped Responses terminal status="${status || "unknown"}" incomplete_reason="${incompleteReason || "none"}"; using finish_reason="stop"`);
+  return OPENAI_FINISH.STOP;
 }
