@@ -140,6 +140,24 @@ describe("Muse Responses thinking wire shape", () => {
     expect(body.reasoning_effort).toBe("high");
     expect(body.reasoning).toBeUndefined();
   });
+
+  it("test_apply_thinking_when_chat_wire_none_for_muse_omits_reasoning_effort", () => {
+    // Meta rejects reasoning_effort:"none" with HTTP 400 on Chat Completions for
+    // Wonder, Spark and Ember (dev.meta.ai/docs/reasoning); omitting the field
+    // runs at the model's default effort instead.
+    const sparkBody = { messages: [{ role: "user", content: "hi" }], reasoning_effort: "none" };
+    applyThinking(FORMATS.OPENAI, "muse-spark-1.3", sparkBody, "muse");
+    expect(sparkBody.reasoning_effort).toBeUndefined();
+    expect(sparkBody.reasoning).toBeUndefined();
+
+    const wonderBody = { messages: [{ role: "user", content: "hi" }] };
+    applyThinking(FORMATS.OPENAI, "muse-wonder-1.0-contributor", wonderBody, "muse", { mode: "none" });
+    expect(wonderBody.reasoning_effort).toBeUndefined();
+
+    const openAiBody = { messages: [{ role: "user", content: "hi" }] };
+    applyThinking(FORMATS.OPENAI, "gpt-5.2", openAiBody, "openai", { mode: "none" });
+    expect(openAiBody.reasoning_effort).toBe("none");
+  });
 });
 
 // Provider-wide default: the registry lists a handful of Muse ids, but the live
