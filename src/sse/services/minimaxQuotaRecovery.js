@@ -19,6 +19,7 @@ import { getProviderConnections, updateProviderConnection } from "@/lib/localDb"
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { isModelLockActive, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
+import { describeFailure } from "open-sse/utils/describeFailure.js";
 import * as log from "../utils/logger.js";
 
 const QUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent";
@@ -115,7 +116,7 @@ async function probeConnection(connection) {
     log.info("AUTH", `minimax | plan quota is back, cleared account lock for ${connection.id?.slice(0, 8)}`);
     return true;
   } catch (error) {
-    log.debug("AUTH", `minimax | quota recovery probe failed: ${error.message}`);
+    log.debug("AUTH", `minimax | quota recovery probe failed: ${describeFailure(error)}`);
     return false;
   }
 }
@@ -123,6 +124,17 @@ async function probeConnection(connection) {
 /**
  * Probe MiniMax API-key connections that hold a plan-limit lock and clear the locks
  * the plan has released.
+ *
+ * Scope (`doubt=1`): only `minimax` Token Plan API keys are probed here.
+ * `minimax-code` / `minimax-code-global` OAuth connections read M Plan windows
+ * from `{platform}/v1/api/openplatform/coding_plan/remains` with `X-Group-Id`
+ * from the signed membership API (`open-sse/services/minimaxCodeUsage.js`), not
+ * from `api.minimax.io/backend/account/token_plan/remains_percent`, and lease
+ * connections hold no accessToken at all. Sending a Code OAuth bearer token to
+ * this Token Plan endpoint is not a supported contract.
+ * Falsifier: MiniMax documents `token_plan/remains_percent` accepting mcode
+ * OAuth access tokens and returning `*_used_percent` without `X-Group-Id`.
+ *
  * @param {string} providerId - resolved provider id
  * @param {string|null} model - requested model
  * @returns {Promise<boolean>} true when at least one connection was unlocked
@@ -146,7 +158,7 @@ export async function recoverMinimaxRateLimitLocks(providerId, model) {
     }
     return recovered;
   } catch (error) {
-    log.debug("AUTH", `minimax | quota recovery failed: ${error.message}`);
+    log.debug("AUTH", `minimax | quota recovery failed: ${describeFailure(error)}`);
     return false;
   }
 }

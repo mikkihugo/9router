@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -61,6 +62,59 @@ describe("AUDIT-002: API key masking", () => {
     expect(source).toContain("${apiKeyMasked}|${r.model}|${r.provider");
     // Should NOT use raw r.apiKey in the key
     expect(source).not.toContain("${r.apiKey}|${r.model}|${r.provider");
+  });
+
+  describe("runtime usage API responses (GHSA-vjc7)", () => {
+    let tempDir;
+
+    beforeEach(async () => {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-sec-audit-"));
+      process.env.DATA_DIR = tempDir;
+      vi.resetModules();
+      const db = await import("../../src/lib/db/index.js");
+      await db.initDb();
+    });
+
+    afterEach(() => {
+      delete process.env.DATA_DIR;
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it("never exposes raw API keys in getUsageStats (24h, 7d, all) or getUsageHistory", async () => {
+      const db = await import("../../src/lib/db/index.js");
+      const { buildUsageGroups } = await import("../../src/shared/utils/usageGrouping.js");
+      const rawKeyA = "sk-machine-aaaaaa-11111111";
+      const rawKeyB = "sk-machine-bbbbbb-22222222";
+
+      for (const [apiKey, prompt] of [[rawKeyA, 10], [rawKeyB, 20]]) {
+        await db.saveRequestUsage({
+          provider: "openai",
+          model: "gpt-4",
+          connectionId: "c1",
+          apiKey,
+          tokens: { prompt_tokens: prompt, completion_tokens: 5 },
+          endpoint: "/v1/chat",
+          status: "ok",
+        });
+      }
+
+      for (const period of ["24h", "7d", "all"]) {
+        const stats = await db.getUsageStats(period);
+        const serialized = JSON.stringify(stats);
+        expect(serialized).not.toContain(rawKeyA);
+        expect(serialized).not.toContain(rawKeyB);
+
+        const entries = Object.values(stats.byApiKey);
+        expect(entries).toHaveLength(2);
+        expect(entries.every((e) => e.apiKeyMasked && !e.apiKey)).toBe(true);
+        expect(entries.map((e) => e.promptTokens).sort((a, b) => a - b)).toEqual([10, 20]);
+        // Dashboard grouping still renders one group per masked key.
+        const groups = buildUsageGroups(stats.byApiKey, {}, "totalTokens", "desc", "keyName");
+        expect(groups).toHaveLength(2);
+      }
+
+      expect(JSON.stringify(await db.getUsageHistory())).not.toContain(rawKeyA);
+    });
   });
 });
 
