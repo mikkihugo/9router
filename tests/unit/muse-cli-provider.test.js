@@ -328,6 +328,12 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(live.models).toEqual([{
       id: "muse-spark-1.3",
       name: "Muse Spark 1.3",
+      capabilities: expect.objectContaining({
+        reasoning: true,
+        thinkingFormat: "openai",
+        contextWindow: 1000000,
+        maxOutput: 128000,
+      }),
       contextLength: 1000000,
       maxOutputTokens: 128000,
       thinking_levels: ["low", "high", "max"],

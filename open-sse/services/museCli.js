@@ -1,4 +1,5 @@
 import { FORMATS } from "../translator/formats.js";
+import { getCapabilitiesForModel } from "../providers/capabilities.js";
 
 // Opt-in per-connection mode on the `muse` provider: drive the locally installed,
 // signed-in `muse` CLI through Meta's official `@muse-code/sdk` (`muse serve` over MSP).
@@ -58,11 +59,20 @@ export function normalizeMuseCatalogModels(rows) {
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((row) => typeof row?.modelId === "string" && row.modelId.trim().length > 0)
-    .map((row) => ({
-      id: row.modelId,
-      name: row.displayLabel || row.modelId,
-      ...(Number.isFinite(row.contextLimit) ? { contextLength: row.contextLimit } : {}),
-      ...(Number.isFinite(row.outputLimit) ? { maxOutputTokens: row.outputLimit } : {}),
-      ...(Array.isArray(row.variants) && row.variants.length > 0 ? { thinking_levels: row.variants } : {}),
-    }));
+    .map((row) => {
+      // /v1/models reads live limits from `capabilities`; the SDK's own
+      // contextLimit/outputLimit win when present, otherwise the static Muse
+      // fallback (1007997/128000) fills in.
+      const capabilities = { ...getCapabilitiesForModel("muse", row.modelId) };
+      if (Number.isFinite(row.contextLimit)) capabilities.contextWindow = row.contextLimit;
+      if (Number.isFinite(row.outputLimit)) capabilities.maxOutput = row.outputLimit;
+      return {
+        id: row.modelId,
+        name: row.displayLabel || row.modelId,
+        capabilities,
+        ...(Number.isFinite(row.contextLimit) ? { contextLength: row.contextLimit } : {}),
+        ...(Number.isFinite(row.outputLimit) ? { maxOutputTokens: row.outputLimit } : {}),
+        ...(Array.isArray(row.variants) && row.variants.length > 0 ? { thinking_levels: row.variants } : {}),
+      };
+    });
 }
