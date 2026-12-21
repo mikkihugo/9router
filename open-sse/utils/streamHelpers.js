@@ -2,6 +2,7 @@ import { FORMATS } from "../translator/formats.js";
 import { fallbackToolCallId } from "../translator/concerns/toolCall.js";
 import { buildErrorBody } from "./error.js";
 import { SSE_DONE } from "./sseConstants.js";
+import { hasValidUsage } from "./usageTracking.js";
 
 const sharedEncoder = new TextEncoder();
 
@@ -47,7 +48,10 @@ export function hasValuableContent(chunk, format) {
            delta.reasoning_content && delta.reasoning_content !== "" ||
            delta.tool_calls && delta.tool_calls.length > 0 ||
            chunk.choices[0].finish_reason ||
-           delta.role;
+           delta.role ||
+           // A usage-only chunk (empty delta, no finish_reason) still carries the
+           // provider's real token counts — dropping it loses them (Agnes).
+           hasValidUsage(chunk.usage);
   }
 
   // Claude format
