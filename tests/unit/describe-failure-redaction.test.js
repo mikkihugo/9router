@@ -64,6 +64,7 @@ describe("redactUrlCredentials linear-time behavior", () => {
       ["host:port", "http://h:80/"],
       ["host", "http://h/"],
       ["query", "http://?"],
+      ["multi-slash password", "http://u:a/b/c/"],
     ];
     for (const [label, chunk] of shapes) {
       const small = `${chunk.repeat(Math.ceil((240 * 1024) / chunk.length))}@`;
@@ -101,6 +102,25 @@ describe("redactUrlCredentials authority boundary", () => {
     expect(redactUrlCredentials("https://api.example.com:8443/v1/a@b")).toBe("https://api.example.com:8443/v1/a@b");
     expect(redactUrlCredentials("https://api.example.com:8443?v=1@a")).toBe("https://api.example.com:8443?v=1@a");
     expect(redactUrlCredentials("http://u:p@[::1]:3128/x")).toBe("http://***@[::1]:3128/x");
+  });
+
+  it("redacts passwords with two or more raw slashes", () => {
+    expect(redactUrlCredentials("http://u:a/b/c@h/x")).toBe("http://***@h/x");
+    expect(redactUrlCredentials("http://u:p//x@h")).toBe("http://***@h");
+    expect(redactUrlCredentials("http://u:p/ss/@h")).toBe("http://***@h");
+  });
+
+  it("keeps a port or colon-less segment before the first slash", () => {
+    expect(redactUrlCredentials("http://h:8443/x@y")).toBe("http://h:8443/x@y");
+    expect(redactUrlCredentials("http://h:80/a:b@c")).toBe("http://h:80/a:b@c");
+    expect(redactUrlCredentials("http://h/a:b@c")).toBe("http://h/a:b@c");
+    expect(redactUrlCredentials("https://api.example.com/v1?tag=a@b")).toBe("https://api.example.com/v1?tag=a@b");
+  });
+
+  it("leaves a raw ? or # inside a password visible (RFC 3986 requires encoding)", () => {
+    expect(redactUrlCredentials("http://u:p?x@h")).toBe("http://u:p?x@h");
+    expect(redactUrlCredentials("http://u:p#x@h")).toBe("http://u:p#x@h");
+    expect(redactUrlCredentials("http://u:p%3Fx@h")).toBe("http://***@h");
   });
 
   it("still redacts userinfo with raw slashes or @ in the password before the host", () => {

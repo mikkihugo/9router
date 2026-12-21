@@ -100,14 +100,16 @@ function endsWithPort(segment) {
  * there. An `@` inside the password is included only while no `/`, `?` or `#`
  * separates it from the next `@`.
  *
- * Known ambiguity, accepted: an all-digit password before a raw `/`
+ * Known ambiguities, accepted: an all-digit password before a raw `/`
  * (`http://u:12345/@h`) is indistinguishable from `host:port/` and is left
- * visible; the alternative would redact `host:port/` paths that carry no
- * credentials.
+ * visible; a raw `?` or `#` inside a password (`http://u:p?x@h`) is treated as
+ * the query/fragment and left visible (RFC 3986 requires percent-encoding, and
+ * the encoded form is redacted). The alternative would redact `host:port/`
+ * paths that carry no credentials.
  */
 function findUrlUserinfoEnd(token, authorityStart) {
   let index = authorityStart;
-  let segmentStart = authorityStart;
+  let seenSlash = false;
   while (index < token.length) {
     const code = token.charCodeAt(index);
     if (code === 64) {
@@ -124,9 +126,14 @@ function findUrlUserinfoEnd(token, authorityStart) {
       return terminator;
     }
     if (code === 47) {
-      const segment = token.slice(segmentStart, index);
-      if (endsWithPort(segment) || !segment.includes(":")) return -1;
-      segmentStart = index + 1;
+      // Only the first '/' decides: a segment with a non-port colon is a
+      // password slash (`u:a/b/c@h`), while a port or colon-less segment ends
+      // the authority. Later slashes belong to the password, so keep scanning.
+      if (!seenSlash) {
+        const segment = token.slice(authorityStart, index);
+        if (endsWithPort(segment) || !segment.includes(":")) return -1;
+        seenSlash = true;
+      }
     } else if (code === 63 || code === 35 || isWhitespaceCode(code)) {
       return -1;
     }
