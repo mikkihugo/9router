@@ -10,6 +10,8 @@ import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLin
 import { saveRequestDetail } from "@/lib/usageDb.js";
 import { SSE_HEADERS_CORS as SSE_HEADERS } from "../../utils/sseConstants.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
+import { errorResponse } from "../../utils/error.js";
+import { readBodyWithLimit, UPSTREAM_BODY_TOO_LARGE_MESSAGE } from "../../utils/upstreamBodyLimit.js";
 
 // Codex returns Responses API SSE → which client format to translate INTO, by request sourceFormat.
 // Gemini-family all map to ANTIGRAVITY decoder; unknown sources fall back to OPENAI.
@@ -72,7 +74,17 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   const isOllamaNdjson = upstreamContentType.includes('application/x-ndjson')
     && PROVIDERS[provider]?.format === FORMATS.OLLAMA;
   if (upstreamContentType && !isOllamaNdjson && !upstreamContentType.includes('text/event-stream') && !upstreamContentType.includes('application/json')) {
-    const bodyText = await providerResponse.text().catch(() => '');
+    const body = await readBodyWithLimit(providerResponse).catch(() => ({ ok: false, reason: "read_error" }));
+    if (!body.ok) {
+      if (log?.errorLine) log.errorLine(reqTag, "✗", `BLOCKED ${HTTP_STATUS.BAD_GATEWAY} · ${provider}/${model} · upstream body too large`);
+      else console.warn(`[STREAM] ${provider} | ${model} | blocked pipe: upstream body too large`);
+      streamController?.handleError?.(new Error(`upstream body too large: ${HTTP_STATUS.BAD_GATEWAY}`));
+      return {
+        success: false,
+        response: errorResponse(HTTP_STATUS.BAD_GATEWAY, UPSTREAM_BODY_TOO_LARGE_MESSAGE),
+      };
+    }
+    const bodyText = body.text;
     const titleMatch = bodyText.match(/<title>([^<]+)<\/title>/i);
     const sanitizedTitle = (titleMatch?.[1] || '').replace(/<[^>]*>/g, '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
     const shortMsg = sanitizedTitle
