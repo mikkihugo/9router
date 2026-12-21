@@ -188,7 +188,20 @@ export function canonicalizeUsage(usage) {
   if (usage.cached_tokens === undefined &&
       (usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined)) {
     cached = num(usage.cache_read_input_tokens);
-    prompt = prompt + cached + cacheCreation;
+    // The Claude-style fields report the input EXCLUDING the cache, so the
+    // cache has to be folded into the prompt. But the claude→openai
+    // translation writes both conventions side by side: prompt_tokens is
+    // ALREADY input + cache (the OpenAI convention) next to the raw
+    // input_tokens. Folding the cache into that prompt counted it twice and
+    // roughly doubled the recorded prompt — on the Claude transport MiniMax
+    // reported 2724 and 9router recorded 5412. The arithmetic tells the two
+    // conventions apart: only the inclusive one satisfies
+    // prompt_tokens === input_tokens + cache.
+    const promptIncludesCache =
+      usage.prompt_tokens !== undefined &&
+      usage.input_tokens !== undefined &&
+      num(usage.prompt_tokens) === num(usage.input_tokens) + cached + cacheCreation;
+    if (!promptIncludesCache) prompt = prompt + cached + cacheCreation;
   } else {
     // OpenAI/Gemini path (or already-canonical input): prompt already includes cached_tokens.
     // Mirror the cacheCreation fallback above: buildUsage() only ever emits the
@@ -327,18 +340,30 @@ export function extractUsage(chunk) {
 // the meaningful value from each without clobbering. Idempotent for other
 // providers that emit a single complete usage object.
 //
-// Exception: some Anthropic-compatible providers (e.g. Alibaba Token Plan)
-// report message_start.input_tokens as the TOTAL before cache accounting, then
-// message_delta.input_tokens as the NON-CACHED portion alongside cache fields.
-// In that case max-merge keeps the inflated pre-cache total; prefer the delta's
-// input_tokens so canonicalizeUsage folds cache correctly.
+// Exception: some Anthropic-compatible providers (e.g. Alibaba Token Plan,
+// MiniMax) report message_start.input_tokens as the TOTAL before cache
+// accounting, then message_delta.input_tokens as the NON-CACHED portion
+// alongside cache fields. The delta's input_tokens wins there, so
+// canonicalizeUsage folds the cache onto the non-cached part instead of onto
+// the already-inclusive total.
 export function mergeUsage(prev, next) {
   if (!prev) return next || null;
   if (!next) return prev;
   const merged = { ...prev };
   const nextHasCache = next.cache_read_input_tokens != null || next.cache_creation_input_tokens != null;
   const prevHasCache = prev.cache_read_input_tokens != null || prev.cache_creation_input_tokens != null;
-  const preferNextInput = nextHasCache && !prevHasCache && next.prompt_tokens != null;
+  const nextInput = next.prompt_tokens;
+  const prevInput = typeof prev.prompt_tokens === "number" ? prev.prompt_tokens : 0;
+  // Prefer the delta's input when the previous chunk's input already included
+  // the cache: a provider that reports the TOTAL in message_start and the
+  // non-cached portion in message_delta (MiniMax, Alibaba Token Plan) would
+  // otherwise keep the inflated total, and canonicalizeUsage would fold the
+  // cache on top of it. The delta must actually report an input — a delta
+  // without one (the plain Anthropic shape) keeps the previous value.
+  const preferNextInput = nextInput != null && nextInput > 0 && (
+    (nextHasCache && !prevHasCache) ||
+    (nextHasCache && prevHasCache && nextInput < prevInput)
+  );
   for (const [k, v] of Object.entries(next)) {
     // typeof NaN === "number" — guard with Number.isFinite so one malformed
     // chunk can't poison the whole accumulation (Math.max(x, NaN) is NaN).
