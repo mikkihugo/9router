@@ -9,6 +9,20 @@ import { isStaleSocketError } from "../../open-sse/utils/proxyFetch.js";
 
 const REDOS_BUDGET_MS = 50;
 
+// Best of several runs so a descheduled tick on a loaded host cannot fail a
+// linear-time assertion; the minimum still has to fit the budget.
+function measureBestMs(redact, input, runs = 5) {
+  redact(input);
+  let best = Infinity;
+  for (let index = 0; index < runs; index++) {
+    const startedAt = performance.now();
+    redact(input);
+    const elapsedMs = performance.now() - startedAt;
+    if (elapsedMs < best) best = elapsedMs;
+  }
+  return best;
+}
+
 describe("redactUrlCredentials linear-time behavior", () => {
   it("redacts 140 KB adversarial inputs without @ or path delimiters within the time budget", { timeout: 20000 }, () => {
     const inputs = [
@@ -20,19 +34,35 @@ describe("redactUrlCredentials linear-time behavior", () => {
 
     for (const [label, input] of inputs) {
       expect(input.length, label).toBeGreaterThanOrEqual(140000);
-      const startedAt = performance.now();
       const redacted = redactUrlCredentials(input);
-      const elapsedMs = performance.now() - startedAt;
+      const elapsedMs = measureBestMs(redactUrlCredentials, input);
       expect(elapsedMs, `${label} took ${elapsedMs.toFixed(2)} ms`).toBeLessThan(REDOS_BUDGET_MS);
       expect(redacted, label).not.toContain("user:pass");
     }
   });
 
+  it("redacts 140 KB scheme-ish inputs without a separator within the time budget", { timeout: 20000 }, () => {
+    const inputs = [
+      ["repeated dot suffix with @", "a.".repeat(70000) + "@"],
+      ["repeated dash suffix with @", "a-".repeat(70000) + "@"],
+      ["mixed scheme-ish suffix", "a.b-".repeat(35000)],
+      ["many URLs in one token", "http://a:b@h1,".repeat(10000)],
+      ["many @ without a colon", "a@".repeat(70000)],
+    ];
+
+    for (const [label, input] of inputs) {
+      expect(input.length, label).toBeGreaterThanOrEqual(140000);
+      const redacted = redactUrlCredentials(input);
+      const elapsedMs = measureBestMs(redactUrlCredentials, input);
+      expect(elapsedMs, `${label} took ${elapsedMs.toFixed(2)} ms`).toBeLessThan(REDOS_BUDGET_MS);
+      expect(redacted, label).not.toContain("a:b");
+    }
+  });
+
   it("still redacts credentials inside a 140 KB token containing @", () => {
     const input = `via http://alice:s3cr3t@${"h".repeat(139980)}:3128 refused`;
-    const startedAt = performance.now();
     const redacted = redactUrlCredentials(input);
-    const elapsedMs = performance.now() - startedAt;
+    const elapsedMs = measureBestMs(redactUrlCredentials, input);
 
     expect(elapsedMs).toBeLessThan(REDOS_BUDGET_MS);
     expect(redacted).toBe(`via http://***@${"h".repeat(139980)}:3128 refused`);
@@ -49,6 +79,12 @@ describe("redactUrlCredentials authority boundary", () => {
     expect(cases.map(redactUrlCredentials)).toEqual(cases);
   });
 
+  it("keeps the host when a port precedes an @ in the path or query", () => {
+    expect(redactUrlCredentials("https://api.example.com:8443/v1/a@b")).toBe("https://api.example.com:8443/v1/a@b");
+    expect(redactUrlCredentials("https://api.example.com:8443?v=1@a")).toBe("https://api.example.com:8443?v=1@a");
+    expect(redactUrlCredentials("http://u:p@[::1]:3128/x")).toBe("http://***@[::1]:3128/x");
+  });
+
   it("still redacts userinfo with raw slashes or @ in the password before the host", () => {
     const cases = [
       ["via http://alice:pa/ss@proxy:3128 failed", "via http://***@proxy:3128 failed"],
@@ -59,6 +95,13 @@ describe("redactUrlCredentials authority boundary", () => {
     for (const [input, expected] of cases) {
       expect(redactUrlCredentials(input)).toBe(expected);
     }
+  });
+
+  it("redacts every URL in a whitespace-free token", () => {
+    expect(redactUrlCredentials("http://a:b@h1,http://c:d@h2")).toBe("http://***@h1,http://***@h2");
+    expect(redactUrlCredentials('{"a":"http://u:p@h","b":"http://x:y@h2"}')).toBe('{"a":"http://***@h","b":"http://***@h2"}');
+    expect(redactUrlCredentials("a:b@c,d:e@f")).toBe("***@c,***@f");
+    expect(redactUrlCredentials("http://a:b@h1,http://c:d@h2,http://e:f@h3")).toBe("http://***@h1,http://***@h2,http://***@h3");
   });
 
   it("fails closed on schemeless label:email ambiguity while redacting port-less bare credentials", () => {
@@ -102,5 +145,31 @@ describe("toCredentialFreeError redacted cause", () => {
 
     expect(isStaleSocketError(safe)).toBe(true);
     expect(safe.cause.code).toBe("UND_ERR_SOCKET");
+  });
+
+  it("survives a self-referential cause without throwing and keeps code", () => {
+    const cyclic = Object.assign(new Error("proxy refused"), { code: "ECONNREFUSED" });
+    cyclic.cause = cyclic;
+
+    const safe = toCredentialFreeError(cyclic);
+
+    expect(safe.code).toBe("ECONNREFUSED");
+    expect(safe.message).toBe("proxy refused");
+  });
+
+  it("bounds a pathologically long cause chain", () => {
+    let error = Object.assign(new Error("root"), { code: "E_ROOT" });
+    for (let index = 0; index < 20; index++) {
+      error = Object.assign(new Error(`level ${index}`), { code: `E${index}`, cause: error });
+    }
+
+    let depth = 0;
+    let current = toCredentialFreeError(error);
+    while (current.cause) {
+      depth++;
+      current = current.cause;
+    }
+
+    expect(depth).toBe(5);
   });
 });
