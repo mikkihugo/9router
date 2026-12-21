@@ -75,6 +75,11 @@ export const ERROR_RULES = [
   // the Muse Code client; lock the whole account instead of one model at a time.
   { provider: "muse", text: "client_attestation_denied", cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS, accountWide: true },
   { text: "no credentials",           cooldownMs: COOLDOWN.long },
+  // An upstream body over the size limit is a property of this request/upstream
+  // response, not the credential: the default transient cooldown would lock a
+  // healthy account and make every other account download the same oversized
+  // body again.
+  { text: "upstream response exceeded the size limit", requestScoped: true },
   { text: "request not allowed",      cooldownMs: COOLDOWN.short },
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
   { text: "rate limit",               backoff: true },

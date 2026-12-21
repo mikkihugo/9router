@@ -4,6 +4,7 @@ import { openAICompletionToClaudeMessage } from "../../translator/concerns/claud
 import { ollamaBodyToOpenAI } from "../../translator/response/ollama-to-openai.js";
 import { addBufferToUsage, filterUsageForFormat } from "../../utils/usageTracking.js";
 import { createErrorResult } from "../../utils/error.js";
+import { readBodyWithLimit, upstreamBodyLimitMessage } from "../../utils/upstreamBodyLimit.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { parseSSEToOpenAIResponse, normalizeEmbeddedUpstreamStatus } from "./sseToJsonHandler.js";
@@ -243,8 +244,12 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
   let responseBody;
 
   if (contentType.includes("text/event-stream")) {
-    const sseText = await providerResponse.text();
-    const parsed = parseSSEToOpenAIResponse(sseText, model);
+    const body = await readBodyWithLimit(providerResponse);
+    if (!body.ok) {
+      appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason));
+    }
+    const parsed = parseSSEToOpenAIResponse(body.text, model);
     if (!parsed) {
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
       return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Invalid SSE response for non-streaming request");
@@ -256,8 +261,13 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
     }
     responseBody = parsed;
   } else {
+    const body = await readBodyWithLimit(providerResponse);
+    if (!body.ok) {
+      appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason));
+    }
     try {
-      responseBody = await providerResponse.json();
+      responseBody = JSON.parse(body.text);
     } catch (err) {
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
       console.error(`[ChatCore] Failed to parse JSON from ${provider}:`, err.message);
