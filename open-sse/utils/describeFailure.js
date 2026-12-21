@@ -22,6 +22,12 @@ export function describeFailure(error) {
 const WHITESPACE_SPLIT_PATTERN = /(\s+)/;
 const SCHEME_SEPARATOR = "://";
 const MAX_CAUSE_DEPTH = 5;
+// A token longer than this is replaced wholesale rather than scanned: the four
+// per-token Int32Arrays cost 16 B/char, so a 50 MB token would add ~800 MB RSS.
+// Replacing the token (rather than truncating to the cap) keeps no characters
+// from it, so a credential straddling the cap cannot survive as a prefix;
+// truncation would risk leaking `user:pass` when the '@' falls beyond the cut.
+const MAX_REDACTION_TOKEN_LENGTH = 1024 * 1024;
 
 const FORBIDDEN_USERNAME_TABLE = new Uint8Array(128);
 for (const code of [9, 10, 11, 12, 13, 32, 34, 39, 40, 60, 61, 62, 44, 58, 47, 64]) {
@@ -156,6 +162,9 @@ function findUsernameStart(token, colon) {
 
 function redactToken(token) {
   if (!token.includes("@")) return token;
+  if (token.length > MAX_REDACTION_TOKEN_LENGTH) {
+    return `[redacted: oversized token ${token.length} chars]`;
+  }
 
   const length = token.length;
   const nextAt = new Int32Array(length + 1);

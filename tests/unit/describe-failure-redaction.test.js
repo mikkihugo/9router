@@ -232,3 +232,36 @@ describe("toCredentialFreeError redacted cause", () => {
     expect(depth).toBe(5);
   });
 });
+
+describe("redactUrlCredentials token length cap", () => {
+  // Keep in sync with MAX_REDACTION_TOKEN_LENGTH in open-sse/utils/describeFailure.js.
+  const TOKEN_CAP = 1024 * 1024;
+
+  it("replaces an oversized token without leaking credentials or scanning it", () => {
+    const secret = "alice:s3cr3t-proxy-pass";
+    const token = `http://${secret}@${"h".repeat(2 * 1024 * 1024)}`;
+    expect(token.length).toBeGreaterThan(TOKEN_CAP);
+    const input = `via ${token} refused`;
+
+    const redacted = redactUrlCredentials(input);
+    const elapsedMs = measureBestMs(redactUrlCredentials, input);
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(redacted).not.toContain("alice");
+    expect(redacted).not.toContain("s3cr3t-proxy-pass");
+    expect(redacted).toContain("[redacted: oversized token");
+    expect(redacted).toContain("refused");
+    expect(redacted.length).toBeLessThan(200);
+  });
+
+  it("still scans a token at the cap", () => {
+    const secret = "alice:s3cr3t-at-cap";
+    const host = "h".repeat(TOKEN_CAP - `http://${secret}@`.length);
+    const token = `http://${secret}@${host}`;
+    expect(token.length).toBe(TOKEN_CAP);
+
+    const redacted = redactUrlCredentials(`via ${token} refused`);
+
+    expect(redacted).toBe(`via http://***@${host} refused`);
+  });
+});
