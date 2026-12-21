@@ -4,7 +4,7 @@ import { openAICompletionToClaudeMessage } from "../../translator/concerns/claud
 import { ollamaBodyToOpenAI } from "../../translator/response/ollama-to-openai.js";
 import { addBufferToUsage, filterUsageForFormat } from "../../utils/usageTracking.js";
 import { createErrorResult } from "../../utils/error.js";
-import { readBodyWithLimit, UPSTREAM_BODY_TOO_LARGE_MESSAGE } from "../../utils/upstreamBodyLimit.js";
+import { readBodyWithLimit, upstreamBodyLimitMessage } from "../../utils/upstreamBodyLimit.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { parseSSEToOpenAIResponse, normalizeEmbeddedUpstreamStatus } from "./sseToJsonHandler.js";
@@ -247,7 +247,7 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
     const body = await readBodyWithLimit(providerResponse);
     if (!body.ok) {
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
-      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, UPSTREAM_BODY_TOO_LARGE_MESSAGE);
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason));
     }
     const parsed = parseSSEToOpenAIResponse(body.text, model);
     if (!parsed) {
@@ -264,7 +264,7 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
     const body = await readBodyWithLimit(providerResponse);
     if (!body.ok) {
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
-      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, UPSTREAM_BODY_TOO_LARGE_MESSAGE);
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason));
     }
     try {
       responseBody = JSON.parse(body.text);

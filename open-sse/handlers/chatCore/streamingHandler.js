@@ -11,7 +11,7 @@ import { saveRequestDetail } from "@/lib/usageDb.js";
 import { SSE_HEADERS_CORS as SSE_HEADERS } from "../../utils/sseConstants.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { errorResponse } from "../../utils/error.js";
-import { readBodyWithLimit, UPSTREAM_BODY_TOO_LARGE_MESSAGE } from "../../utils/upstreamBodyLimit.js";
+import { readBodyWithLimit, upstreamBodyLimitMessage } from "../../utils/upstreamBodyLimit.js";
 
 // Codex returns Responses API SSE → which client format to translate INTO, by request sourceFormat.
 // Gemini-family all map to ANTIGRAVITY decoder; unknown sources fall back to OPENAI.
@@ -81,7 +81,7 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
       streamController?.handleError?.(new Error(`upstream body too large: ${HTTP_STATUS.BAD_GATEWAY}`));
       return {
         success: false,
-        response: errorResponse(HTTP_STATUS.BAD_GATEWAY, UPSTREAM_BODY_TOO_LARGE_MESSAGE),
+        response: errorResponse(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason)),
       };
     }
     const bodyText = body.text;

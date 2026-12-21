@@ -12,16 +12,39 @@
  * passthrough responses to the client are deliberately NOT bounded here.
  */
 
-// 16 MiB. The largest legitimate completion is a 262144-token output
-// (Nous, `maxOutputTokens`) ≈ 1-2 MB of text, and a generated image up to the
-// 10 MiB `MAX_IMAGE_BYTES` request cap becomes ~13.3 MiB of base64. 16 MiB
-// covers a single largest-case response with headroom while bounding the read.
-export const MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024;
+// 64 MiB. The largest legitimate completion is a 262144-token output
+// (Nous, `maxOutputTokens`) ≈ 1-2 MB of text, but image output is larger:
+// `gemini-to-openai.js` base64-encodes Gemini `inlineData` into a chat `data:`
+// URI, and `convertResponsesStreamToJson` accumulates Responses
+// `image_generation` partial images, so a 4K image can exceed 16 MiB. 64 MiB
+// covers that while still bounding the read. Override with
+// NINEROUTER_MAX_UPSTREAM_RESPONSE_BYTES (positive integer; anything else warns
+// and falls back to the default).
+const DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_UPSTREAM_RESPONSE_BYTES_ENV = "NINEROUTER_MAX_UPSTREAM_RESPONSE_BYTES";
 
-// Category-only message: never includes body content.
+export const MAX_UPSTREAM_RESPONSE_BYTES = (() => {
+  const raw = process.env[MAX_UPSTREAM_RESPONSE_BYTES_ENV];
+  if (raw === undefined || raw.trim() === "") return DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    console.warn(`[upstreamBodyLimit] ignoring invalid ${MAX_UPSTREAM_RESPONSE_BYTES_ENV}=${raw}; using ${DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES} bytes`);
+    return DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES;
+  }
+  return parsed;
+})();
+
+// Category-only messages: never include body content.
 export const UPSTREAM_BODY_TOO_LARGE_MESSAGE = "Upstream response exceeded the size limit";
+export const UPSTREAM_BODY_READ_FAILED_MESSAGE = "Upstream response body could not be read";
 
 export const UPSTREAM_BODY_TOO_LARGE = "upstream_body_too_large";
+export const UPSTREAM_BODY_READ_FAILED = "read_error";
+
+/** Category-only message for a failed read, keyed by `readBodyWithLimit`'s reason. */
+export function upstreamBodyLimitMessage(reason) {
+  return reason === UPSTREAM_BODY_READ_FAILED ? UPSTREAM_BODY_READ_FAILED_MESSAGE : UPSTREAM_BODY_TOO_LARGE_MESSAGE;
+}
 
 /** True when the response declares a content-length above `maxBytes`. */
 export function contentLengthExceedsLimit(response, maxBytes = MAX_UPSTREAM_RESPONSE_BYTES) {
@@ -54,9 +77,11 @@ export async function readBodyWithLimit(response, maxBytes = MAX_UPSTREAM_RESPON
 
   if (!response.body || typeof response.body.getReader !== "function") {
     const text = await response.text();
-    return text.length > maxBytes
-      ? { ok: false, text: "", bytes: text.length, reason: UPSTREAM_BODY_TOO_LARGE }
-      : { ok: true, text, bytes: text.length };
+    // Count bytes, not UTF-16 code units: multi-byte text is larger on the wire.
+    const bytes = Buffer.byteLength(text);
+    return bytes > maxBytes
+      ? { ok: false, text: "", bytes, reason: UPSTREAM_BODY_TOO_LARGE }
+      : { ok: true, text, bytes };
   }
 
   const reader = response.body.getReader();
@@ -77,6 +102,6 @@ export async function readBodyWithLimit(response, maxBytes = MAX_UPSTREAM_RESPON
     text += decoder.decode();
     return { ok: true, text, bytes };
   } catch (error) {
-    return { ok: false, text: "", bytes, reason: "read_error", error };
+    return { ok: false, text: "", bytes, reason: UPSTREAM_BODY_READ_FAILED, error };
   }
 }

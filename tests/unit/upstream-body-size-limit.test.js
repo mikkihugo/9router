@@ -10,8 +10,11 @@ const {
   MAX_UPSTREAM_RESPONSE_BYTES,
   UPSTREAM_BODY_TOO_LARGE,
   UPSTREAM_BODY_TOO_LARGE_MESSAGE,
+  UPSTREAM_BODY_READ_FAILED,
+  UPSTREAM_BODY_READ_FAILED_MESSAGE,
   contentLengthExceedsLimit,
   readBodyWithLimit,
+  upstreamBodyLimitMessage,
 } = await import("../../open-sse/utils/upstreamBodyLimit.js");
 const { handleNonStreamingResponse } = await import("../../open-sse/handlers/chatCore/nonStreamingHandler.js");
 const { handleForcedSSEToJson } = await import("../../open-sse/handlers/chatCore/sseToJsonHandler.js");
@@ -127,6 +130,26 @@ describe("readBodyWithLimit", () => {
     const ok = trackedResponse(["small"], { "content-length": "5" });
     expect(contentLengthExceedsLimit(ok.response)).toBe(false);
   });
+
+  it("counts bytes, not UTF-16 units, for a body without getReader", async () => {
+    const multiByte = "é".repeat(10); // 10 UTF-16 units, 20 UTF-8 bytes
+    const fake = { headers: new Headers(), text: async () => multiByte };
+
+    const over = await readBodyWithLimit(fake, 15);
+    expect(over.ok).toBe(false);
+    expect(over.reason).toBe(UPSTREAM_BODY_TOO_LARGE);
+    expect(over.bytes).toBe(20);
+
+    const under = await readBodyWithLimit(fake, 20);
+    expect(under.ok).toBe(true);
+    expect(under.bytes).toBe(20);
+  });
+
+  it("maps the read failure to its own category-only message", () => {
+    expect(upstreamBodyLimitMessage(UPSTREAM_BODY_READ_FAILED)).toBe(UPSTREAM_BODY_READ_FAILED_MESSAGE);
+    expect(upstreamBodyLimitMessage(UPSTREAM_BODY_TOO_LARGE)).toBe(UPSTREAM_BODY_TOO_LARGE_MESSAGE);
+    expect(UPSTREAM_BODY_READ_FAILED_MESSAGE).not.toContain("size limit");
+  });
 });
 
 describe("upstream body limit call sites", () => {
@@ -141,6 +164,23 @@ describe("upstream body limit call sites", () => {
     const json = await result.response.json();
     expect(json.error.message).toBe(UPSTREAM_BODY_TOO_LARGE_MESSAGE);
     expect(JSON.stringify(json)).not.toContain("secret-answer");
+  });
+
+  it("non-streaming JSON: a body that fails to read returns the read-failed message, not the size message", async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.error(new Error("socket reset"));
+      },
+    });
+    const response = new Response(body, { headers: { "content-type": "application/json" } });
+
+    const result = await handleNonStreamingResponse(nonStreamingContext(response));
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe(502);
+    const json = await result.response.json();
+    expect(json.error.message).toBe(UPSTREAM_BODY_READ_FAILED_MESSAGE);
+    expect(json.error.message).not.toContain("size limit");
   });
 
   it("non-streaming SSE: oversized body returns a 502", async () => {
@@ -221,5 +261,31 @@ describe("upstream body limit call sites", () => {
     expect(result.success).toBe(false);
     const json = await result.response.json();
     expect(json.error.message).toContain("Upstream 500");
+  });
+});
+
+describe("MAX_UPSTREAM_RESPONSE_BYTES environment override", () => {
+  const ENV = "NINEROUTER_MAX_UPSTREAM_RESPONSE_BYTES";
+
+  it("reads a valid positive integer and falls back with a warning on invalid", async () => {
+    const original = process.env[ENV];
+    try {
+      process.env[ENV] = "12345";
+      vi.resetModules();
+      const valid = await import("../../open-sse/utils/upstreamBodyLimit.js");
+      expect(valid.MAX_UPSTREAM_RESPONSE_BYTES).toBe(12345);
+
+      process.env[ENV] = "not-a-number";
+      vi.resetModules();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const invalid = await import("../../open-sse/utils/upstreamBodyLimit.js");
+      expect(invalid.MAX_UPSTREAM_RESPONSE_BYTES).toBe(64 * 1024 * 1024);
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
+    } finally {
+      if (original === undefined) delete process.env[ENV];
+      else process.env[ENV] = original;
+      vi.resetModules();
+    }
   });
 });
