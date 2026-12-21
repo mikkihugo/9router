@@ -1,6 +1,7 @@
 # Unreleased (fork)
 
 ## Fixes
+- **Streaming usage**: a provider that reports its real token counts in a trailing usage-only chunk (empty delta, no `finish_reason` — Agnes) had that chunk dropped, so the gateway logged the estimate it had injected on the earlier finish chunk (`prompt_tokens` 9843, `cached_tokens` 0, `estimated`) instead of the provider's real counts. A chunk carrying a usage object is now kept and forwarded to the client, and real usage that arrives after an estimate replaces it.
 - **Models**: the synced models.dev catalog now carries context and output limits for every model a registered gateway lists upstream, not only the ones the static registry enumerates. The registry is a curated subset — opencode-go declares 45 of models.dev's 51, so `ocg/longcat-2.5` had no entry and fell through the hand-written tables to the 200000/64000 default floor against upstream's 1000000/262144. Limits stay scoped to local ids requests arrive with, a gateway outside the registry keeps filing under its own upstream id, and `build()` detaches the installed catalog while it resolves so a repeated run cannot drop its own deltas. Ported from upstream PR decolua/9router#5241 (`8cadb804`), keeping the fork's custom-gateway limits.
 - **Models**: `/v1/models` entries now publish OpenRouter's nested `top_provider` block with the same `context_length` / `max_completion_tokens` values, so OpenRouter-format clients (the opencode discovery provider) read the output limit instead of falling back to their own per-model table.
 

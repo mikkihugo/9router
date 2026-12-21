@@ -65,6 +65,10 @@ export function createSSEStream(options = {}) {
 
   let buffer = "";
   let usage = null;
+  // True while `usage` holds the estimate a finish chunk injected: a real usage
+  // chunk arriving later replaces it (a max-merge would keep the guessed,
+  // larger prompt_tokens and the estimated flag).
+  let usageEstimated = false;
 
   // Tool-call ids already sent to the client, keyed by the tool-call index.
   // A late fragment that opens a NEW index without an id must not reach the
@@ -279,7 +283,8 @@ export function createSSEStream(options = {}) {
 
               const extracted = extractUsage(parsed);
               if (extracted) {
-                usage = mergeUsage(usage, extracted);
+                usage = usageEstimated ? extracted : mergeUsage(usage, extracted);
+                usageEstimated = false;
               }
 
               if (parsed?.type === CLAUDE_MESSAGE_STOP) onTerminal?.();
@@ -290,7 +295,11 @@ export function createSSEStream(options = {}) {
                 const estimated = estimateUsage(body, totalContentLength, FORMATS.OPENAI);
                 parsed.usage = filterUsageForFormat(estimated, FORMATS.OPENAI);
                 output = `data: ${JSON.stringify(parsed)}\n`;
-                usage = estimated;
+                // Never let the estimate replace usage the provider already reported.
+                if (!hasValidUsage(usage)) {
+                  usage = estimated;
+                  usageEstimated = true;
+                }
                 injectedUsage = true;
               } else if (isFinishChunk && usage) {
                 const buffered = addBufferToUsage(usage);
