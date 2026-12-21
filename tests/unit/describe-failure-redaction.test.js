@@ -59,6 +59,24 @@ describe("redactUrlCredentials linear-time behavior", () => {
     }
   });
 
+  it("stays linear when many schemes without @ precede one distant @", { timeout: 120000 }, () => {
+    const shapes = [
+      ["host:port", "http://h:80/"],
+      ["host", "http://h/"],
+      ["query", "http://?"],
+    ];
+    for (const [label, chunk] of shapes) {
+      const small = `${chunk.repeat(Math.ceil((240 * 1024) / chunk.length))}@`;
+      const large = `${chunk.repeat(Math.ceil((480 * 1024) / chunk.length))}@`;
+      expect(small.length, label).toBeGreaterThanOrEqual(240 * 1024);
+      expect(large.length, label).toBeGreaterThanOrEqual(480 * 1024);
+      const smallMs = measureBestMs(redactUrlCredentials, small);
+      const largeMs = measureBestMs(redactUrlCredentials, large);
+      expect(largeMs, `${label} 480 KB took ${largeMs.toFixed(2)} ms`).toBeLessThan(250);
+      expect(largeMs, `${label} grew ${smallMs.toFixed(2)} -> ${largeMs.toFixed(2)} ms`).toBeLessThan(3 * smallMs + 10);
+    }
+  });
+
   it("still redacts credentials inside a 140 KB token containing @", () => {
     const input = `via http://alice:s3cr3t@${"h".repeat(139980)}:3128 refused`;
     const redacted = redactUrlCredentials(input);

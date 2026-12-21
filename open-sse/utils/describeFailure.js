@@ -53,6 +53,10 @@ function isDigitCharCode(code) {
   return code >= 48 && code <= 57;
 }
 
+function isWhitespaceCode(code) {
+  return code === 32 || code === 9 || code === 10 || code === 11 || code === 12 || code === 13;
+}
+
 /**
  * Find the next `scheme://` at or after `from`, linearly. Returns the scheme
  * start index and the index just past `://`, or null. The scheme start is the
@@ -78,15 +82,6 @@ function findScheme(token, from) {
   return null;
 }
 
-/** Index of the first `/`, `?` or `#` at or after `from`, or -1. */
-function findHostEnd(token, from) {
-  for (let index = from; index < token.length; index++) {
-    const code = token.charCodeAt(index);
-    if (code === 47 || code === 63 || code === 35) return index;
-  }
-  return -1;
-}
-
 /** True when `segment` ends in `:<digits>` (a host port, not userinfo). */
 function endsWithPort(segment) {
   let index = segment.length - 1;
@@ -95,32 +90,49 @@ function endsWithPort(segment) {
 }
 
 /**
- * Decide whether the first @ after the scheme's authority start sits in the
- * authority userinfo rather than in the path, query or fragment. Passwords may
- * hold raw / and @, so a / before the @ is accepted only when the segment before
- * it has a colon (user:pass/...), and an @ inside the password is included only
- * when no /, ? or # separates it from the next @. `host:<digits>/` is a port and
- * path, not userinfo.
+ * Decide whether an @ after the scheme's authority start sits in the authority
+ * userinfo rather than in the path, query or fragment. The scan is bounded by
+ * the authority itself: it walks forward from `authorityStart` only until the
+ * first `@`, `/`, `?`, `#` or whitespace, so a token with many `scheme://` and
+ * one distant `@` stays O(token length). Passwords may hold raw `/` and `@`, so
+ * a `/` is treated as part of the password only when the segment before it has a
+ * colon that is not a port (`user:pass/...`); otherwise the authority ends
+ * there. An `@` inside the password is included only while no `/`, `?` or `#`
+ * separates it from the next `@`.
+ *
+ * Known ambiguity, accepted: an all-digit password before a raw `/`
+ * (`http://u:12345/@h`) is indistinguishable from `host:port/` and is left
+ * visible; the alternative would redact `host:port/` paths that carry no
+ * credentials.
  */
 function findUrlUserinfoEnd(token, authorityStart) {
-  const firstAt = token.indexOf("@", authorityStart);
-  if (firstAt === -1) return -1;
-  const prefix = token.slice(authorityStart, firstAt);
-  if (prefix.includes("?") || prefix.includes("#")) return -1;
-  const firstSlash = prefix.indexOf("/");
-  if (firstSlash !== -1) {
-    const segmentBeforeSlash = prefix.slice(0, firstSlash);
-    if (endsWithPort(segmentBeforeSlash)) return -1;
-    if (!segmentBeforeSlash.includes(":")) return -1;
+  let index = authorityStart;
+  let segmentStart = authorityStart;
+  while (index < token.length) {
+    const code = token.charCodeAt(index);
+    if (code === 64) {
+      // '@': the userinfo terminator, unless a later '@' sits in the host tail
+      // (a password may hold '@').
+      let hostIndex = index + 1;
+      let terminator = index;
+      while (hostIndex < token.length) {
+        const hostCode = token.charCodeAt(hostIndex);
+        if (hostCode === 47 || hostCode === 63 || hostCode === 35 || isWhitespaceCode(hostCode)) break;
+        if (hostCode === 64) terminator = hostIndex;
+        hostIndex++;
+      }
+      return terminator;
+    }
+    if (code === 47) {
+      const segment = token.slice(segmentStart, index);
+      if (endsWithPort(segment) || !segment.includes(":")) return -1;
+      segmentStart = index + 1;
+    } else if (code === 63 || code === 35 || isWhitespaceCode(code)) {
+      return -1;
+    }
+    index++;
   }
-
-  let atIndex = firstAt;
-  const hostStart = firstAt + 1;
-  const hostEnd = findHostEnd(token, hostStart);
-  const authorityTail = hostEnd === -1 ? token.slice(hostStart) : token.slice(hostStart, hostEnd);
-  const laterAt = authorityTail.lastIndexOf("@");
-  if (laterAt !== -1) atIndex = hostStart + laterAt;
-  return atIndex;
+  return -1;
 }
 
 /**
@@ -185,7 +197,10 @@ function redactToken(token) {
   // `host:port`, IPv6, ssh `user@host` and `git@github.com:` stay intact. One
   // credential is redacted per boundary-delimited segment: the last `@` in the
   // segment terminates the userinfo (a password may hold `@`), and the first
-  // valid `username:` colon in the segment starts it.
+  // valid `username:` colon in the segment starts it. The username run is not
+  // bounded by the segment, so a boundary such as `;` can be absorbed:
+  // `proxy alice:pw@h1:3128;bob:pw2@h2:3128` over-redacts to
+  // `proxy ***@h1:***@h2:3128` (no leak; the first port text is lost).
   let segmentStart = 0;
   let separatorCursor = 0;
   while (segmentStart < token.length) {
