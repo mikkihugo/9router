@@ -276,7 +276,7 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
   let lastHeaders = null;
 
   while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model });
+    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model, serviceKind: "llm" });
 
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited) {
