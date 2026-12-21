@@ -15,15 +15,10 @@ export async function clientPingUrl(url) {
   } catch { return false; }
 }
 
-// Race multiple URLs: resolve true as soon as any one passes ping.
+// Return the URL that passes the health check first.
 export async function clientPingAny(...urls) {
-  const checks = urls.filter(Boolean).map(clientPingUrl);
-  if (!checks.length) return false;
-  return new Promise((resolve) => {
-    let pending = checks.length;
-    checks.forEach((p) => p.then((ok) => {
-      if (ok) resolve(true);
-      else if (--pending === 0) resolve(false);
-    }));
-  });
+  return Promise.any(urls.filter(Boolean).map(async (url) => {
+    if (await clientPingUrl(url)) return url;
+    throw new Error("Tunnel URL is unreachable");
+  })).catch(() => "");
 }

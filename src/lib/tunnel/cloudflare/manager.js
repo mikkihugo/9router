@@ -2,7 +2,7 @@ import { loadState, saveState, generateShortId } from "../shared/state.js";
 import { spawnQuickTunnel, killCloudflared, isCloudflaredRunning, setUnexpectedExitHandler } from "./cloudflared.js";
 import { clearPid } from "./pid.js";
 import { waitForHealth, probeUrlAlive } from "./healthCheck.js";
-import { WORKER_URL } from "./config.js";
+import { HEALTH_CHECK, WORKER_URL } from "./config.js";
 import { getSettings, updateSettings } from "@/lib/localDb";
 
 const svc = {
@@ -20,15 +20,22 @@ let onUnexpectedExit = null;
 export function setTunnelUnexpectedExitCallback(cb) { onUnexpectedExit = cb; }
 
 async function registerTunnelUrl(shortId, tunnelUrl) {
-  await fetch(`${WORKER_URL}/api/tunnel/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ shortId, tunnelUrl })
-  });
+  try {
+    const response = await fetch(`${WORKER_URL}/api/tunnel/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shortId, tunnelUrl }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.ok) return;
+    console.warn(`[Tunnel] Relay registration rejected: HTTP ${response.status}`);
+  } catch {
+    console.warn("[Tunnel] Relay registration request failed");
+  }
 }
 
 function throwIfCancelled(token) {
-  if (token.cancelled) throw new Error("tunnel cancelled");
+  if (token.cancelled || svc.cancelToken !== token) throw new Error("tunnel cancelled");
 }
 
 export async function enableTunnel(localPort = 20128) {
@@ -43,12 +50,24 @@ export async function enableTunnel(localPort = 20128) {
       const existing = loadState();
       if (existing?.tunnelUrl && existing?.shortId) {
         const publicUrl = `https://r${existing.shortId}.abc-tunnel.us`;
-        // Reuse only if BOTH direct + public URL alive (avoid stale socket after network change)
-        const [directOk, publicOk] = await Promise.all([
-          probeUrlAlive(existing.tunnelUrl),
-          probeUrlAlive(publicUrl),
+        // A working direct URL is enough to reuse a tunnel during a relay outage.
+        const probeExisting = () => Promise.all([
+          probeUrlAlive(existing.tunnelUrl), probeUrlAlive(publicUrl),
         ]);
-        if (directOk && publicOk) {
+        let [directOk, publicOk] = await probeExisting();
+        throwIfCancelled(token);
+        if (!directOk && !publicOk && isCloudflaredRunning()) {
+          // A timeout at both URLs can clear on its own. Killing the connector
+          // here would invalidate its Quick Tunnel URL while the relay catches up.
+          console.log("[Tunnel] both URLs failed health checks, confirming before replacing connector");
+          await new Promise((resolve) => setTimeout(resolve, HEALTH_CHECK.staleConfirmationMs));
+          throwIfCancelled(token);
+          if (isCloudflaredRunning()) {
+            [directOk, publicOk] = await probeExisting();
+            throwIfCancelled(token);
+          }
+        }
+        if (directOk || publicOk) {
           console.log(`[Tunnel] already running, reuse: ${existing.tunnelUrl}`);
           return { success: true, tunnelUrl: existing.tunnelUrl, shortId: existing.shortId, publicUrl, alreadyRunning: true };
         }
@@ -67,6 +86,7 @@ export async function enableTunnel(localPort = 20128) {
       if (token.cancelled) return;
       console.log(`[Tunnel] url updated: ${url}`);
       await registerTunnelUrl(shortId, url);
+      if (token.cancelled) return;
       saveState({ shortId, tunnelUrl: url });
       await updateSettings({ tunnelEnabled: true, tunnelUrl: url });
     };
@@ -83,18 +103,25 @@ export async function enableTunnel(localPort = 20128) {
 
     const publicUrl = `https://r${shortId}.abc-tunnel.us`;
     await registerTunnelUrl(shortId, tunnelUrl);
+    throwIfCancelled(token);
     saveState({ shortId, tunnelUrl });
     await updateSettings({ tunnelEnabled: true, tunnelUrl });
-    console.log(`[Tunnel] registered shortId=${shortId} publicUrl=${publicUrl}`);
 
-    // Verify publicUrl first (worker route is reliable; direct *.trycloudflare.com DNS may lag)
-    await waitForHealth(publicUrl, token);
-    console.log("[Tunnel] public URL healthy");
-    // Direct tunnel probe is best-effort: DNS for *.trycloudflare.com can be slow/blocked
-    if (!(await probeUrlAlive(tunnelUrl))) {
-      console.warn("[Tunnel] direct URL not reachable yet, continuing via publicUrl");
+    // Prefer the relay (its worker route is usually the first to answer), but accept
+    // the direct *.trycloudflare.com URL too: whichever answers first proves the
+    // tunnel is up. Requiring the relay alone failed the whole enable whenever its
+    // registration lagged past the 60 s budget, even with the tunnel already serving.
+    const healthyUrl = await waitForHealth([publicUrl, tunnelUrl], token);
+    if (healthyUrl === publicUrl) {
+      console.log("[Tunnel] public URL healthy");
+      // Direct tunnel probe is best-effort: DNS for *.trycloudflare.com can be slow/blocked
+      if (!(await probeUrlAlive(tunnelUrl))) {
+        console.warn("[Tunnel] direct URL not reachable yet, continuing via publicUrl");
+      } else {
+        console.log("[Tunnel] direct URL healthy");
+      }
     } else {
-      console.log("[Tunnel] direct URL healthy");
+      console.warn(`[Tunnel] relay not answering yet, continuing via direct URL: ${healthyUrl}`);
     }
 
     console.log("[Tunnel] enable success");
@@ -106,7 +133,7 @@ export async function enableTunnel(localPort = 20128) {
     }
     throw e;
   } finally {
-    svc.spawnInProgress = false;
+    if (svc.cancelToken === token) svc.spawnInProgress = false;
   }
 }
 

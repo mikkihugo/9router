@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, delimiter } from "node:path";
 
 // Shared classification for browser-backed executors: distinguishes a missing Playwright
 // Chromium binary (`chromium.launch: Executable doesn't exist at ...`) from a transient
@@ -21,12 +21,31 @@ export function isMissingBrowserExecutable(message) {
  * System Chrome path, or null to let Playwright use its own Chromium.
  * Reusing an installed Chrome avoids the ~360 MB `playwright-core install chromium`.
  */
+const PATH_BROWSER_NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
+
+function findBrowserOnPath(pathEnv) {
+  if (!pathEnv) return [];
+  const dirs = pathEnv.split(delimiter).map((d) => d.trim()).filter(Boolean);
+  const out = [];
+  for (const dir of dirs) {
+    for (const name of PATH_BROWSER_NAMES) {
+      out.push(join(dir, name));
+    }
+  }
+  return out;
+}
+
 export function resolveSystemChromeExecutable() {
   const env = process.env;
   const candidates = [
     env.NINEROUTER_BROWSER_BIN,
     env.CHROME_PATH,
+    env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    env.CHROMIUM_EXECUTABLE_PATH,
+    ...findBrowserOnPath(env.PATH),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/run/current-system/sw/bin/google-chrome-stable",
+    "/run/current-system/sw/bin/chromium",
     "/usr/bin/google-chrome",
     "/usr/bin/google-chrome-stable",
     "/usr/bin/chromium",

@@ -7,8 +7,10 @@ import { FORMATS } from "../formats.js";
 import { buildChunk } from "../concerns/chunk.js";
 import { buildUsage } from "../concerns/usage.js";
 import { fallbackToolCallId } from "../concerns/toolCall.js";
+import { fromResponsesTerminalStatus } from "../concerns/finishReason.js";
+import { describeResponsesFailure } from "../../utils/describeFailure.js";
 import { reasoningDelta, extractReasoningText } from "../concerns/reasoning.js";
-import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK } from "../schema/index.js";
+import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK, RESPONSES_STATUS, RESPONSES_EVENT } from "../schema/index.js";
 
 /**
  * Translate OpenAI chunk to Responses API events
@@ -514,6 +516,13 @@ function flushEvents(state) {
 
 // currentToolCallId is intentionally sticky for the current turn so flush/completion
   // can still finalize as tool_calls even if the tool call was emitted before stream end.
+// Escape a fragment for embedding inside a JSON string literal. Concatenating
+// escaped fragments equals escaping the concatenated input, so split deltas
+// (quotes, backslashes, newlines, surrogate pairs) reassemble into valid JSON.
+function escapeJsonStringFragment(text) {
+  return JSON.stringify(text).slice(1, -1);
+}
+
 function computeFinishReason(state) {
    return state.toolCallIndex > 0 || state.currentToolCallId
     ? OPENAI_FINISH.TOOL_CALLS
@@ -601,6 +610,11 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       if (key) state.respToolChatIndex.set(key, idx);
     }
 
+    if (item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL) {
+      state.respCustomToolIndices ??= new Set();
+      state.respCustomToolIndices.add(idx);
+    }
+
     return buildChunk(
       { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
       {
@@ -622,11 +636,22 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
 
     const known = data.item_id ? state.respToolChatIndex?.get(data.item_id) : undefined;
     const idx = known ?? Math.max(0, (state.toolCallIndex || 1) - 1);
+    const isCustomTool = eventType === RESPONSES_EVENT.CUSTOM_TOOL_CALL_INPUT_DELTA || Boolean(state.respCustomToolIndices?.has(idx));
+    if (isCustomTool) {
+      state.respCustomToolIndices ??= new Set();
+      state.respCustomToolIndices.add(idx);
+    }
     state.respToolArgsEmitted ??= new Set();
+    const isFirstArgs = !state.respToolArgsEmitted.has(idx);
     state.respToolArgsEmitted.add(idx);
+    // Wrap custom-tool text in the { input } JSON schema used by non-stream and
+    // the request translator: prefix on the first delta, escaped fragments after.
+    const payload = isCustomTool
+      ? `${isFirstArgs ? '{"input":"' : ""}${escapeJsonStringFragment(argsDelta)}`
+      : argsDelta;
     return buildChunk(
       { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-      { tool_calls: [{ index: idx, function: { arguments: argsDelta } }] }
+      { tool_calls: [{ index: idx, function: { arguments: payload } }] }
     );
   }
 
@@ -636,6 +661,28 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
   if (eventType === "response.output_item.done" && (data.item?.type === RESPONSES_ITEM.FUNCTION_CALL || data.item?.type === "custom_tool_call")) {
     const key = data.item?.id || data.item_id;
     const idx = (key && state.respToolChatIndex?.get(key)) ?? Math.max(0, (state.toolCallIndex || 1) - 1);
+    state.respDoneToolIndices ??= new Set();
+    state.respDoneToolIndices.add(idx);
+    const isCustomTool = data.item?.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL || Boolean(state.respCustomToolIndices?.has(idx));
+    if (isCustomTool) {
+      state.respCustomToolIndices ??= new Set();
+      state.respCustomToolIndices.add(idx);
+      state.respClosedToolIndices ??= new Set();
+      if (state.respClosedToolIndices.has(idx)) return null;
+      state.respClosedToolIndices.add(idx);
+      const hadDeltas = Boolean(state.respToolArgsEmitted?.has(idx));
+      state.respToolArgsEmitted ??= new Set();
+      state.respToolArgsEmitted.add(idx);
+      // Close the JSON string/object opened by the deltas, or emit the whole
+      // wrapped input when upstream sent the program only on output_item.done.
+      const rawInput = data.item?.input;
+      const inputText = typeof rawInput === "string" ? rawInput : (rawInput == null ? "" : JSON.stringify(rawInput));
+      const payload = hadDeltas ? '"}' : `{"input":"${escapeJsonStringFragment(inputText)}"}`;
+      return buildChunk(
+        { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
+        { tool_calls: [{ index: idx, function: { arguments: payload } }] }
+      );
+    }
     const fullArgs = data.item?.arguments;
     if (typeof fullArgs === "string" && fullArgs) {
       state.respToolArgsEmitted ??= new Set();
@@ -650,9 +697,9 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     return null;
   }
 
-  // Response completed
-  if (eventType === "response.completed" || eventType === "response.done") {
-    // Extract usage from response.completed event
+  // Response completed (or truncated: response.incomplete carries incomplete_details.reason)
+  if (eventType === RESPONSES_EVENT.COMPLETED || eventType === "response.done" || eventType === RESPONSES_EVENT.INCOMPLETE) {
+    // Extract usage from response.completed / response.incomplete event
     const responseUsage = data.response?.usage;
     if (responseUsage && typeof responseUsage === "object") {
       const inputTokens = responseUsage.input_tokens || responseUsage.prompt_tokens || 0;
@@ -665,7 +712,16 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     }
     
     if (!state.finishReasonSent) {
-      const finishReason = computeFinishReason(state);
+      const completedToolCalls = state.respDoneToolIndices?.size || 0;
+      const startedToolCalls = Math.max(state.toolCallIndex || 0, completedToolCalls);
+      const finishReason = eventType === RESPONSES_EVENT.INCOMPLETE
+        ? fromResponsesTerminalStatus({
+            status: data.response?.status || RESPONSES_STATUS.INCOMPLETE,
+            incompleteReason: data.response?.incomplete_details?.reason,
+            hasToolCalls: completedToolCalls > 0,
+            hasTruncatedToolCall: startedToolCalls > completedToolCalls,
+          })
+        : computeFinishReason(state);
 
       state.finishReasonSent = true;
       state.finishReason = finishReason; // Mark for usage injection in stream.js
@@ -691,7 +747,7 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     // Avoid emitting duplicate errors (error + response.failed arrive back-to-back)
     if (state.finishReasonSent) return null;
 
-    const error = data.error || data.response?.error;
+    const error = data.error || data.response?.error || (typeof data.message === "string" ? data : null);
     if (error) {
       state.error = error;
       state.finishReasonSent = true;
@@ -699,7 +755,7 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       // Surface the error as an OpenAI-compatible error chunk
       return buildChunk(
         { id: state.chatId || `chatcmpl-${Date.now()}`, created: state.created || Math.floor(Date.now() / 1000), model: state.model || MODEL_FALLBACK },
-        { content: `[Error] ${error.message || JSON.stringify(error)}` },
+        { content: `[Error] ${describeResponsesFailure(error)}` },
         OPENAI_FINISH.STOP
       );
     }

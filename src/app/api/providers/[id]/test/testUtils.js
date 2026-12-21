@@ -9,6 +9,8 @@ import { GOOGLE_AI_PLAN_USER_AGENT } from "open-sse/providers/registry/google-ai
 import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
 import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
+import { isMuseCliConnection } from "open-sse/services/museCli.js";
+import { probeMuseCli } from "open-sse/services/museCliModels.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
 import { CODEX_CLI_VERSION } from "open-sse/config/appConstants.js";
@@ -571,6 +573,10 @@ async function fetchWithConnectionProxy(url, options = {}, effectiveProxy = null
 }
 
 async function testApiKeyConnection(connection, effectiveProxy = null) {
+  if (connection.provider === "muse" && isMuseCliConnection(connection)) {
+    return probeMuseCli();
+  }
+
   if (connection.provider === "desearch") {
     return probeDesearchApiKey(connection.apiKey, (url, options) =>
       fetchWithConnectionProxy(url, options, effectiveProxy)

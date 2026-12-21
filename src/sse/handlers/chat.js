@@ -14,7 +14,7 @@ import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
 import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
 import { appendPxpipeEvent } from "@/lib/pxpipe/events.js";
-import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
+import { errorResponse, requestScopedErrorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { classifyClaudeError } from "open-sse/utils/claudeCloaking.js";
 import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
@@ -41,6 +41,13 @@ function getClaudeCompactModel({ headers, endpoint }, body) {
   const requestClass = headers["x-claude-code-request-class"];
   if (requestClass && requestClass !== "compaction") return null;
   return model.trim();
+}
+
+function getChatComboStrategy(body, strategy) {
+  // Native compaction needs the original conversation, so avoid fusion's
+  // rewriting and smart routing's model calls for this operation.
+  if (body._compact === true && (strategy === "fusion" || strategy === "smart")) return "fallback";
+  return strategy || "fallback";
 }
 
 /**
@@ -140,7 +147,7 @@ export async function handleChat(request, clientRawRequest = null) {
     // Check for combo-specific strategy first, fallback to global
     const comboStrategies = settings.comboStrategies || {};
     const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
-    const comboStrategy = comboSpecificStrategy || settings.comboStrategy || "fallback";
+    const comboStrategy = getChatComboStrategy(body, comboSpecificStrategy || settings.comboStrategy);
     const augmentedModels = await filterAdapterModels(keyAccess, augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, settings), comboModels);
     const adapterAdded = augmentedModels.filter((m) => !comboModels.includes(m));
 
@@ -229,7 +236,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       // Check for combo-specific strategy first, fallback to global
       const comboStrategies = chatSettings.comboStrategies || {};
       const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
-      const comboStrategy = comboSpecificStrategy || chatSettings.comboStrategy || "fallback";
+      const comboStrategy = getChatComboStrategy(body, comboSpecificStrategy || chatSettings.comboStrategy);
       const requiredCapabilities = detectRequiredCapabilities(body);
       // Nested combo (a combo member that is itself a combo): the access decision
       // was made on the outer target; only drop adapter models the key may not call.
@@ -292,6 +299,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
 
   const { provider, model } = modelInfo;
+
+  if (provider === "ollama" && body._compact === true) {
+    return requestScopedErrorResponse(501, "Ollama Cloud does not support native Responses compaction");
+  }
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 

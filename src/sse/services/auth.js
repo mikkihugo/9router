@@ -3,16 +3,19 @@ import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/con
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, MODEL_LOCK_PREFIX, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
+import { ollamaCloudAccountModelId } from "open-sse/services/ollamaCloudModels.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
 import { recoverClaudeRateLimitLocks, isClaudeUsageAvailable } from "./claudeQuotaRecovery.js";
+import { recoverMinimaxRateLimitLocks } from "./minimaxQuotaRecovery.js";
 import * as log from "../utils/logger.js";
 
 // Providers whose usage endpoint can prove an upstream rate limit was reset early.
 const RATE_LIMIT_RECOVERY = {
   codex: recoverCodexRateLimitLocks,
   claude: recoverClaudeRateLimitLocks,
+  minimax: recoverMinimaxRateLimitLocks,
 };
 
 // Mutex to prevent race conditions during account selection
@@ -105,9 +108,17 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     }
 
     const activeConnections = await getProviderConnections({ provider: providerId, isActive: true });
-    const connections = requiredAuthType
+    let connections = requiredAuthType
       ? activeConnections.filter((connection) => connection.authType === requiredAuthType)
       : activeConnections;
+    if (providerId === "ollama" && model && model !== "webfetch:ollama") {
+      const canonicalModel = ollamaCloudAccountModelId(model);
+      connections = connections.filter(({ providerSpecificData }) => {
+        const { enabledModels, prefix } = providerSpecificData || {};
+        if (!Array.isArray(enabledModels) || !enabledModels.length) return true;
+        return enabledModels.some(id => ollamaCloudAccountModelId(id, prefix) === canonicalModel);
+      });
+    }
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
@@ -301,7 +312,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   const githubResetAtMs = githubMonthlyResetMs(status, errorText, provider);
 
   // Provider-specific precise cooldown (e.g. codex usage_limit_reached resets_at) overrides backoff
-  let shouldFallback, cooldownMs, newBackoffLevel;
+  let shouldFallback, cooldownMs, newBackoffLevel, accountWide;
   if (githubResetAtMs) {
     shouldFallback = true;
     cooldownMs = githubResetAtMs - Date.now();
@@ -316,12 +327,12 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     newBackoffLevel = 0;
   } else {
-    ({ shouldFallback, cooldownMs, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
+    ({ shouldFallback, cooldownMs, newBackoffLevel, accountWide } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
   }
   if (!shouldFallback) return { shouldFallback: false, cooldownMs: 0 };
 
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
-  const lockUpdate = buildModelLockUpdate(githubResetAtMs ? null : model, cooldownMs);
+  const lockUpdate = buildModelLockUpdate(githubResetAtMs || accountWide ? null : model, cooldownMs);
 
   await updateProviderConnection(connectionId, {
     ...lockUpdate,

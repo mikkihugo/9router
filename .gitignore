@@ -92,6 +92,8 @@ graphify-out/*
 9router-*
 
 # Local sensitive / temp files
+# Regenerated on every `next dev` (node_modules/next/dist/server/lib/generate-agent-files.js)
+AGENTS.md
 .engine-token.txt
 .tmp-prov.json
 .tmp-providers.json

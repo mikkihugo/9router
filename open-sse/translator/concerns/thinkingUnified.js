@@ -20,7 +20,12 @@ const FORMAT_TO_NATIVE = {
   antigravity: "gemini-budget",
   kiro: "kiro",
   commandcode: "commandcode",
+  ollama: "ollama",
 };
+
+// Ollama's /api/chat reads only `think`: a boolean, or a level for the gpt-oss family.
+const OLLAMA_THINK_LEVELS = ["low", "medium", "high"];
+const OLLAMA_LEVEL_THINK_MODEL = /(^|\/)gpt-oss/;
 
 // Strip a trailing thinking suffix "model(value)" → "model" (no-op when absent).
 export function stripThinkingSuffix(model) {
@@ -41,7 +46,7 @@ export function parseSuffix(model) {
   if (raw === "auto") return { cleanModel, override: { mode: "auto" } };
   if (raw === "ultra") return { cleanModel, override: { mode: "level", level: raw } };
   if (/^\d+$/.test(raw)) return { cleanModel, override: { mode: "budget", budget: Number(raw) } };
-  if (LEVEL_TO_BUDGET[raw] !== undefined) return { cleanModel, override: { mode: "level", level: raw } };
+  if (Object.hasOwn(LEVEL_TO_BUDGET, raw)) return { cleanModel, override: { mode: "level", level: raw } };
   return { cleanModel, override: null };
 }
 
@@ -133,6 +138,8 @@ const isOpenAICompatibleNode = (provider) => String(provider || "").startsWith("
 
 function resolveFormat(targetFormat, model, provider) {
   if (targetFormat === "commandcode") return "commandcode";
+  // Ollama ignores every other thinking field, whatever the model's own format is.
+  if (targetFormat === "ollama") return "ollama";
   // A multi-endpoint provider can declare, per transports[] entry, the thinking shape that
   // endpoint accepts. It wins over the model's thinkingFormat, which describes the Chat wire:
   // strict /responses upstreams (Meta, OpenCode Go) reject Chat-shaped reasoning_effort /
@@ -264,6 +271,7 @@ function stripAll(body) {
   delete body.enable_thinking;
   delete body.thinking_budget;
   delete body.output_config;
+  delete body.think;
   if (body.generationConfig) delete body.generationConfig.thinkingConfig;
   if (body.request?.generationConfig) delete body.request.generationConfig.thinkingConfig;
   if (body.params && typeof body.params === "object") {
@@ -273,7 +281,7 @@ function stripAll(body) {
 }
 
 // Apply unified thinking config to body in the resolved provider-native format.
-function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false) {
+function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false, targetFormat = "") {
   const none = cfg.mode === "none";
   const canDisable = caps.thinkingCanDisable !== false;
   // Model cannot disable thinking → clamp "none" to minimal effort instead.
@@ -394,8 +402,20 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       break;
     }
     case "minimax": {
-      // M3 adaptive; M2.x cannot disable (handled via canDisable clamp).
-      body.thinking = { type: none && canDisable ? "disabled" : "adaptive" };
+      // M4 and M3.1 support adaptive thinking with explicit effort; neither can
+      // disable thinking, so "none"/"minimal" clamp to "low" and "auto" to "high".
+      if (/minimax-m(?:4|3\.1)/i.test(model)) {
+        body.thinking = { type: "adaptive" };
+        const rawLevel = none ? "low" : toLevel(eff);
+        if (rawLevel) {
+          const level = rawLevel === "auto" ? "high" : rawLevel === "minimal" ? "low" : rawLevel;
+          if (targetFormat === "openai") body.reasoning_effort = level;
+          else body.output_config = { effort: level };
+        }
+      } else {
+        // M3 adaptive; M2.x cannot disable (handled via canDisable clamp).
+        body.thinking = { type: none && canDisable ? "disabled" : "adaptive" };
+      }
       break;
     }
     case "hunyuan": {
@@ -429,6 +449,14 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       if (none || eff.mode === "auto") break;
       const level = toLevel(eff);
       if (level) body.reasoning_effort = level;
+      break;
+    }
+    case "ollama": {
+      // think:false turns thinking off; gpt-oss takes a level, other models true.
+      if (none && canDisable) { body.think = false; break; }
+      const level = toLevel(eff);
+      const ollamaLevel = level === "minimal" ? "low" : ["xhigh", "max", "ultra"].includes(level) ? "high" : level;
+      body.think = OLLAMA_LEVEL_THINK_MODEL.test(model) && OLLAMA_THINK_LEVELS.includes(ollamaLevel) ? ollamaLevel : true;
       break;
     }
     case "kiro":
@@ -481,6 +509,14 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
   stripAll(body);
-  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider));
+  // Meta rejects reasoning_effort:"none" with HTTP 400 on Chat Completions for
+  // Wonder, Spark and Ember (dev.meta.ai/docs/reasoning). Omit the parameter so
+  // the request runs at the model's default effort instead; the Responses wire
+  // already omits reasoning for "none".
+  if (provider === "muse" && fmt === "openai" && cfg.mode === "none" && caps.thinkingCanDisable !== false) {
+    delete body.reasoning_effort;
+    return body;
+  }
+  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), targetFormat);
   return body;
 }

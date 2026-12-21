@@ -22,9 +22,12 @@ export async function refreshXaiToken(refreshToken, log) {
         idToken: tokens.id_token,
       };
     } catch (e) {
-      log?.warn?.("TOKEN_REFRESH", `xai refresh failed: ${e?.message || e}`);
-      const msg = String(e?.message || "");
-      if (msg.includes("invalid_grant") || msg.includes("invalid_request")) {
+      // The category only: the upstream error body can carry an account, a team
+      // or a request id, and it must never reach the log.
+      const code = typeof e?.oauthCode === "string" ? e.oauthCode : "";
+      const status = Number.isFinite(e?.status) ? e.status : 0;
+      log?.warn?.("TOKEN_REFRESH", "xai refresh failed", { status, code: code || "unknown" });
+      if (code === "invalid_grant" || code === "invalid_request") {
         return { error: "invalid_grant" };
       }
       return null;
@@ -989,4 +992,3 @@ export async function refreshChatgptToken(credentials, log) {
     return null;
   }
 }
-

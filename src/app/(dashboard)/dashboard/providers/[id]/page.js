@@ -7,6 +7,7 @@ import Image from "next/image";
 import { getProviderIconSrc, markProviderIconMissing } from "@/shared/utils/providerIcon";
 import { Card, Button, Badge, Input, Modal, CardSkeleton, OAuthModal, KiroOAuthWrapper, CursorAuthModal, ZedAuthModal, XiaomiMimoAuthModal, IFlowCookieModal, GitLabAuthModal, Toggle, Select, EditConnectionModal, NoAuthProxyCard, ConfirmModal } from "@/shared/components";
 import { OAUTH_PROVIDERS, APIKEY_PROVIDERS, FREE_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, getProviderAlias, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
+import { normalizeOllamaCloudModelId } from "open-sse/services/ollamaCloudModels.js";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
@@ -28,15 +29,17 @@ import AutoPingScheduleModal from "./AutoPingScheduleModal";
 import WebLoginButton, { WEB_LOGIN_PROVIDERS } from "../components/WebLoginButton.js";
 import MinimaxLeaseButton from "../components/MinimaxLeaseButton.js";
 import { getScheduleSlotLabels } from "@/shared/services/quotaPingSchedule";
+import {
+  LIVE_CATALOG_FAILURE_MESSAGES,
+  LIVE_CATALOG_WARNING_PROVIDERS,
+  loadLiveCatalog,
+  selectModelRows,
+  usesLiveModelCatalog,
+} from "./liveModelCatalog";
 
 const ONE_BY_ONE_DELAY_MS = 1000;
 
 const MCODE_LEASE_PROVIDERS = new Set(["minimax-code", "minimax-code-global"]);
-
-// Providers whose registry list is only an offline fallback: the dashboard
-// renders the live per-connection catalog from GET /api/providers/[id]/models
-// when one resolves, and falls back to the static rows otherwise.
-const LIVE_MODEL_CATALOG_PROVIDERS = new Set(["cursor", "zed", "claude", "commandcode", "antigravity"]);
 
 const AUTO_PING_SETTINGS_KEYS = {
   claude: "claudeAutoPing",
@@ -77,7 +80,7 @@ export default function ProviderDetailPage() {
   const [modelsTestError, setModelsTestError] = useState("");
   const [testingModelIds, setTestingModelIds] = useState(() => new Set());
   const [showAddCustomModel, setShowAddCustomModel] = useState(false);
-  const [selectedConnectionIds, setSelectedConnectionIds] = useState([]);
+  const [rawSelectedConnectionIds, setSelectedConnectionIds] = useState([]);
   const [bulkProxyPoolId, setBulkProxyPoolId] = useState("__none__");
   const [bulkUpdatingProxy, setBulkUpdatingProxy] = useState(false);
   const [providerStrategy, setProviderStrategy] = useState(null);
@@ -87,7 +90,7 @@ export default function ProviderDetailPage() {
   const [scheduleConnection, setScheduleConnection] = useState(null);
   const [suggestedModels, setSuggestedModels] = useState([]);
   const [liveModels, setLiveModels] = useState([]);
-  // Live-catalog fetch warning/error (surfaced for zed only; cursor behavior unchanged).
+  // Live-catalog fetch warning/error (surfaced for the providers that report one).
   const [liveModelsError, setLiveModelsError] = useState(null);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [disabledModelIds, setDisabledModelIds] = useState([]);
@@ -174,9 +177,11 @@ export default function ProviderDetailPage() {
   const supportsReconnect = isOAuth && !RECONNECT_UNSUPPORTED_PROVIDERS.has(providerId);
   const isFreeNoAuth = !!FREE_PROVIDERS[providerId]?.noAuth;
   const staticModels = getModelsByProviderId(providerId);
-  const models = LIVE_MODEL_CATALOG_PROVIDERS.has(providerId) && liveModels.length > 0
-    ? liveModels
-    : applyQoderModelNames(staticModels, customModels, getProviderAlias(providerId));
+  const models = selectModelRows({
+    providerId,
+    liveModels,
+    curatedRows: applyQoderModelNames(staticModels, customModels, getProviderAlias(providerId)),
+  });
   const providerAlias = getProviderAlias(providerId);
   
   const isOpenAICompatible = isOpenAICompatibleProvider(providerId);
@@ -194,11 +199,12 @@ export default function ProviderDetailPage() {
     providerId === "xai" ? "xAI API Key"
     : providerId === "kimi" ? "Kimi API Key"
     : (providerId === "qoder" || providerId === "qoder-cn") ? "PAT"
+    : providerId === "muse" ? "API Key or Muse CLI"
     : "API Key";
   // Resolve suffix "(level)" for a model when a thinking level is picked and the model supports it.
   const resolveThinkingSuffix = (modelId) => {
     if (!thinkingMode || thinkingMode === "auto") return null;
-    const levels = getThinkingLevels(providerId, modelId);
+    const levels = providerId === "ollama" ? models.find((m) => m.id === modelId)?.thinking_levels : getThinkingLevels(providerId, modelId);
     return levels && levels.includes(thinkingMode) ? thinkingMode : null;
   };
   const providerStorageAlias = isCompatible ? providerId : providerAlias;
@@ -210,7 +216,7 @@ export default function ProviderDetailPage() {
     const addLevels = (modelId) => {
       if (!modelId || seen.has(modelId)) return;
       seen.add(modelId);
-      const lv = getThinkingLevels(providerId, modelId);
+      const lv = providerId === "ollama" ? models.find((m) => m.id === modelId)?.thinking_levels : getThinkingLevels(providerId, modelId);
       if (lv) lv.forEach((l) => { if (l !== "none") set.add(l); });
     };
     for (const m of models) addLevels(m.id);
@@ -251,8 +257,9 @@ export default function ProviderDetailPage() {
 
   const handleEnableModel = async (modelId) => {
     try {
-      const res = await fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}&id=${encodeURIComponent(modelId)}`, { method: "DELETE" });
-      if (res.ok) await fetchDisabledModels();
+      const ids = providerId === "ollama" ? disabledModelIds.filter((id) => normalizeOllamaCloudModelId(id) === modelId) : [modelId];
+      const responses = await Promise.all(ids.map((id) => fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}&id=${encodeURIComponent(id)}`, { method: "DELETE" })));
+      if (responses.every((res) => res.ok)) await fetchDisabledModels();
     } catch (error) {
       console.log("Error enabling model:", error);
     }
@@ -488,55 +495,61 @@ export default function ProviderDetailPage() {
   };
 
   useEffect(() => {
+    // Initial data load on mount: the fetchers set state after their awaits.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchConnections();
     fetchAliases();
     fetchCustomModels();
     fetchDisabledModels();
   }, [fetchConnections, fetchAliases, fetchCustomModels, fetchDisabledModels]);
 
-  // Live per-connection catalogs (cursor, zed): the static registry carries
-  // no usable list, so resolve from the active connection. Fires only when
-  // the provider id or connection list changes — no polling, no loop.
-  // Cursor path is statement-identical to before; zed adds error surfacing.
+  // Live per-connection catalogs (cursor, zed, claude, commandcode,
+  // antigravity, xai): the static registry carries no usable list, so resolve
+  // from the active connection. Fires only when the provider id or connection
+  // list changes — no polling, no loop. The provider set, the fetch and the
+  // row selection live in ./liveModelCatalog.js; a failed fetch leaves the
+  // curated rows in place and the providers that report a failure show why.
+  /* eslint-disable react-hooks/set-state-in-effect -- the live-catalog rows and warning must reset synchronously when the provider or connection changes, before the refetch resolves */
   useEffect(() => {
-    const isLiveCatalog = LIVE_MODEL_CATALOG_PROVIDERS.has(providerId);
-    if (!isLiveCatalog) {
-      setLiveModels([]);
-      return;
-    }
+    // selectModelRows ignores liveModels for providers without a live catalog.
+    if (!usesLiveModelCatalog(providerId)) return;
 
     const connection = connections.find((item) => item.isActive !== false);
+    const surfacesWarning = LIVE_CATALOG_WARNING_PROVIDERS.has(providerId);
     if (!connection?.id) {
       setLiveModels([]);
-      if (providerId === "zed") setLiveModelsError(null);
+      if (surfacesWarning) setLiveModelsError(null);
       return;
     }
 
     let cancelled = false;
-    if (providerId === "zed") setLiveModelsError(null);
-    fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" })
-      .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => null) }))
-      .then(({ ok, data }) => {
+    // Rows discovered under another account must not stay selectable while the
+    // new connection's catalog loads.
+    if (providerId === "ollama" || providerId === "xai") setLiveModels([]);
+    if (surfacesWarning) setLiveModelsError(null);
+    loadLiveCatalog({ providerId, connectionId: connection.id })
+      .then(({ models, warning }) => {
         if (cancelled) return;
-        if (ok && Array.isArray(data?.models) && data.models.length > 0) {
-          setLiveModels(data.models);
-          if (providerId === "zed" && data?.warning) setLiveModelsError(data.warning);
+        if (models.length > 0) {
+          setLiveModels(models);
+          if (surfacesWarning && warning) setLiveModelsError(warning);
           return;
         }
-        if (providerId === "zed") {
+        if (surfacesWarning) {
           setLiveModels([]);
-          setLiveModelsError(data?.warning || data?.error || "Zed returned no live models.");
+          setLiveModelsError(warning);
         }
       })
       .catch(() => {
-        if (!cancelled && providerId === "zed") {
+        if (!cancelled && surfacesWarning) {
           setLiveModels([]);
-          setLiveModelsError("Failed to reach the Zed model catalog.");
+          setLiveModelsError(LIVE_CATALOG_FAILURE_MESSAGES[providerId]?.unreachable || "Failed to reach the model catalog.");
         }
       });
 
     return () => { cancelled = true; };
   }, [providerId, connections]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Show "Refresh models" only when the backend can list this provider's models.
   // Compatible providers have their own import in CompatibleModelsSection.
@@ -952,6 +965,8 @@ export default function ProviderDetailPage() {
     }
   };
 
+  // Selection survives only for connections that still exist: derived, not synced by an effect.
+  const selectedConnectionIds = rawSelectedConnectionIds.filter((id) => connections.some((conn) => conn.id === id));
   const selectedConnections = connections.filter((conn) => selectedConnectionIds.includes(conn.id));
   const allSelected = connections.length > 0 && selectedConnectionIds.length === connections.length;
 
@@ -975,10 +990,6 @@ export default function ProviderDetailPage() {
     setSelectedConnectionIds([]);
     setBulkProxyPoolId("__none__");
   };
-
-  useEffect(() => {
-    setSelectedConnectionIds((prev) => prev.filter((id) => connections.some((conn) => conn.id === id)));
-  }, [connections]);
 
   const selectedProxySummary = (() => {
     if (selectedConnections.length === 0) return "";
@@ -1208,7 +1219,7 @@ export default function ProviderDetailPage() {
       ...models,
       ...kiloFreeModels.filter((fm) => !models.some((m) => m.id === fm.id)),
     ].filter((m) => { const k = getModelKind(m); return !k || k === "llm"; });
-    const disabledSet = new Set(disabledModelIds);
+    const disabledSet = new Set(providerId === "ollama" ? disabledModelIds.map(normalizeOllamaCloudModelId) : disabledModelIds);
     const displayModels = allModels.filter((m) => !disabledSet.has(m.id));
     const disabledDisplayModels = allModels.filter((m) => disabledSet.has(m.id));
     const customModelRows = getProviderCustomModelRows({
@@ -1252,7 +1263,7 @@ export default function ProviderDetailPage() {
           const fullModel = `${providerStorageAlias}/${model.id}`;
           const oldFormatModel = `${providerId}/${model.id}`;
           const existingAlias = Object.entries(modelAliases).find(
-            ([, m]) => m === fullModel || m === oldFormatModel
+            ([, m]) => m === fullModel || m === oldFormatModel || (providerId === "ollama" && typeof m === "string" && m.startsWith(`${providerStorageAlias}/`) && normalizeOllamaCloudModelId(m.slice(providerStorageAlias.length + 1)) === model.id)
           )?.[0];
           return (
             <ModelRow
@@ -1269,7 +1280,7 @@ export default function ProviderDetailPage() {
               isTesting={testingModelIds.has(model.id)}
               isFree={model.isFree}
               onDisable={() => handleDisableModel(model.id)}
-              caps={getCaps(`${providerId}/${model.id}`)}
+              caps={providerId === "ollama" ? model.capabilities : getCaps(`${providerId}/${model.id}`)}
               thinkingSuffix={resolveThinkingSuffix(model.id)}
             />
           );
@@ -1814,7 +1825,8 @@ export default function ProviderDetailPage() {
               ...models,
               ...kiloFreeModels.filter((fm) => !models.some((m) => m.id === fm.id)),
             ].filter((m) => { const k = getModelKind(m); return !k || k === "llm"; }).map((m) => m.id);
-            const activeIds = allIds.filter((id) => !disabledModelIds.includes(id));
+            const disabledIds = new Set(providerId === "ollama" ? disabledModelIds.map(normalizeOllamaCloudModelId) : disabledModelIds);
+            const activeIds = allIds.filter((id) => !disabledIds.has(id));
             return (
               <div className="flex gap-2">
                 {disabledModelIds.length > 0 && (
@@ -1860,7 +1872,7 @@ export default function ProviderDetailPage() {
             })()}
           </div>
         )}
-        {providerId === "zed" && !!liveModelsError && (
+        {LIVE_CATALOG_WARNING_PROVIDERS.has(providerId) && !!liveModelsError && (
           <p className="text-xs text-red-500 mb-3 break-words">{liveModelsError}</p>
         )}
         {renderModelsSection()}

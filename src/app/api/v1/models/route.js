@@ -1,4 +1,4 @@
-import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
+import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind, getModelUpstreamId } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
   AI_PROVIDERS,
@@ -13,13 +13,29 @@ import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyA
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
+import { resolveOllamaCloudModels, normalizeOllamaCloudModelId, ollamaCloudAccountModelId } from "open-sse/services/ollamaCloudModels.js";
 import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels, resolveClineModels } from "open-sse/services/clinepassModels.js";
+import { resolveCodexModels } from "open-sse/services/codexModels.js";
+import {
+  getSubscriptionModelMetadata,
+  subscriptionWindowFields,
+  withSubscriptionFallback,
+} from "@/lib/modelCatalog/subscriptionMetadata.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
+import { resolveXaiModels, mergeCuratedXaiModels } from "open-sse/services/xaiModels.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
+import { resolveMuseModels } from "open-sse/services/museModels.js";
+import {
+  KEYED_OPENAI_MODELS_URL_BY_PROVIDER,
+  isListingProxyUnusable,
+  resolveKeyedOpenAiModels,
+} from "open-sse/services/keyedOpenAiModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { isMuseCliConnection } from "open-sse/services/museCli.js";
+import { resolveMuseCliModels } from "open-sse/services/museCliModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
@@ -56,7 +72,31 @@ const ALIAS_TO_PROVIDER_ID = {
   ...ALIAS_TO_ID,
 };
 
-function comboSeatCapabilities(seat) {
+function resolveSubscriptionMetadata(providerId, modelId, metadataById) {
+  const extended = providerId === "codex" && modelId.endsWith("[1m]");
+  const upstreamId = extended ? getModelUpstreamId(PROVIDER_ID_TO_ALIAS[providerId], modelId) : modelId;
+  const native = withSubscriptionFallback(providerId, upstreamId, metadataById?.get(upstreamId));
+  if (!extended) return native;
+  if (!native?.maxContextWindow) return null;
+  return { ...native, capabilities: { ...native.capabilities, contextWindow: native.maxContextWindow } };
+}
+
+// OpenRouter's discovery schema reads the token limits from a nested
+// `top_provider` object, not from the top-level snake_case fields those clients
+// also accept. Without it an OpenRouter-format client (the opencode discovery
+// provider) falls back to its own per-model table and sizes the conversation
+// wrong. The same values as `context_length` / `max_completion_tokens`, so the
+// two shapes cannot disagree; a field is omitted only when that limit is not
+// known, which leaves the client's own fallback in charge rather than inventing
+// a number.
+function tokenLimits(model) {
+  const topProvider = {};
+  if (Number.isFinite(model.context_length)) topProvider.context_length = model.context_length;
+  if (Number.isFinite(model.max_completion_tokens)) topProvider.max_completion_tokens = model.max_completion_tokens;
+  return topProvider;
+}
+
+function comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByAlias) {
   const slash = seat.indexOf("/");
   if (slash <= 0) return null;
   const alias = seat.slice(0, slash);
@@ -64,13 +104,47 @@ function comboSeatCapabilities(seat) {
   // capability lookup — it is not part of the model id. Otherwise the lookup
   // misses the provider-scoped catalog entry and falls through to a default.
   const model = seat.slice(slash + 1).replace(/\([^()]+\)\s*$/, "").trim();
-  return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, model);
+  if (cloudAliases.has(alias)) {
+    const caps = cloudCatalog.get(normalizeOllamaCloudModelId(model));
+    return { ...caps, contextWindow: caps?.contextWindow, maxOutput: caps?.maxOutput };
+  }
+  const subscription = subscriptionByAlias.get(alias);
+  const providerId = subscription?.providerId || ALIAS_TO_PROVIDER_ID[alias] || alias;
+  const native = resolveSubscriptionMetadata(providerId, model, subscription?.metadataById);
+  return {
+    ...getCapabilitiesForModel(providerId, model),
+    ...native?.capabilities,
+    maxContextWindow: native?.maxContextWindow,
+    contextWindows: native?.contextWindows,
+  };
+}
+
+// The connection's proxy for a live listing, or null when the listing must be
+// skipped (see isListingProxyUnusable); skipping falls back to the static list.
+async function resolveListingProxyOptions(conn, options) {
+  const proxyOptions = options?.proxyOptions ?? await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+  return isListingProxyUnusable(proxyOptions) ? null : proxyOptions;
+}
+
+// Live listing for a key-listed OpenAI-style provider, through the connection's proxy.
+async function resolveKeyedLiveModels(providerId, conn, options) {
+  const proxyOptions = await resolveListingProxyOptions(conn, options);
+  if (!proxyOptions) return null;
+  const result = await resolveKeyedOpenAiModels(providerId, conn, { signal: options?.signal, proxyOptions });
+  return result.models.length ? { models: result.models } : null;
 }
 
 // Per-provider live model resolvers. Each receives a connection record and
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
 const LIVE_MODEL_RESOLVERS = {
+  ...Object.fromEntries(
+    Object.keys(KEYED_OPENAI_MODELS_URL_BY_PROVIDER).map((providerId) => [
+      providerId,
+      (conn, options) => resolveKeyedLiveModels(providerId, conn, options),
+    ]),
+  ),
+  ollama: resolveOllamaCloudModels,
   minimax: (conn) => resolveMiniMaxModels(conn),
   opencode: async (conn) => {
     try {
@@ -153,20 +227,14 @@ const LIVE_MODEL_RESOLVERS = {
     });
     return result?.models?.length ? { models: result.models } : null;
   },
-  "grok-cli": async (conn) => {
-    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+  "grok-cli": async (conn, { signal, proxyOptions } = {}) => {
     const result = await resolveGrokCliModels({
       ...conn,
       connectionId: conn.id,
     }, {
       log: console,
-      proxyOptions: {
-        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
-        connectionProxyUrl: proxy.connectionProxyUrl || "",
-        connectionNoProxy: proxy.connectionNoProxy || "",
-        vercelRelayUrl: proxy.vercelRelayUrl || "",
-        strictProxy: proxy.strictProxy === true,
-      },
+      signal,
+      proxyOptions,
       onCredentialsRefreshed: async (refreshed) => {
         await updateProviderCredentials(conn.id, {
           ...refreshed,
@@ -175,6 +243,56 @@ const LIVE_MODEL_RESOLVERS = {
       },
     });
     return result?.models?.length ? { models: result.models } : null;
+  },
+  // xAI serves its catalog from GET https://api.x.ai/v1/models with Bearer
+  // auth. The live entries carry the context window, the other ids xAI accepts
+  // for a model, its effort values and its list prices; the curated
+  // stt/tts/media entries stay the fallback for the kinds the live catalog
+  // does not serve.
+  xai: async (conn) => {
+    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    // A failed proxy resolution must not fall through to a direct request.
+    if (proxy.source === "error") return null;
+    const result = await resolveXaiModels({
+      accessToken: conn.accessToken,
+      apiKey: conn.apiKey,
+      refreshToken: conn.refreshToken,
+      providerSpecificData: conn.providerSpecificData || {},
+    }, {
+      log: console,
+      proxyOptions: {
+        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+        connectionProxyUrl: proxy.connectionProxyUrl || "",
+        connectionNoProxy: proxy.connectionNoProxy || "",
+        vercelRelayUrl: proxy.vercelRelayUrl || "",
+        strictProxy: proxy.strictProxy === true,
+        // The pool the connection names marks a proxy as intended: with a strict
+        // pool that resolved to nothing, proxyAwareFetch refuses instead of
+        // leaving over the direct address.
+        proxyPoolId: proxy.proxyPoolId || undefined,
+      },
+      onCredentialsRefreshed: async (refreshed) => {
+        await updateProviderCredentials(conn.id, {
+          ...refreshed,
+          existingProviderSpecificData: conn.providerSpecificData || {},
+        });
+      },
+    });
+    if (!result?.models?.length) return null;
+    return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
+  },
+  muse: async (conn, options) => {
+    if (isMuseCliConnection(conn)) {
+      const result = await resolveMuseCliModels({ signal: options?.signal });
+      return result.models.length ? { models: result.models } : null;
+    }
+    const proxyOptions = await resolveListingProxyOptions(conn, options);
+    if (!proxyOptions) return null;
+    const result = await resolveMuseModels(
+      { accessToken: conn.accessToken, apiKey: conn.apiKey },
+      { signal: options?.signal, proxyOptions },
+    );
+    return result.models.length ? { models: result.models } : null;
   },
   cursor: async (conn) => {
     const result = await resolveCursorModels({
@@ -208,6 +326,35 @@ const LIVE_MODEL_RESOLVERS = {
   },
 };
 
+// Bound the entire read, including proxy lookup and parsing. Both subscription
+// reads start together, and listing never rotates a snapshot's credentials.
+async function loadSubscriptionModels(provider, conn) {
+  if (!conn) return null;
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, 3000);
+  });
+  const access = { ...conn, refreshToken: undefined };
+  const resolver = provider === "codex" ? resolveCodexModels : LIVE_MODEL_RESOLVERS[provider];
+  try {
+    const discovery = async () => {
+      const proxyOptions = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+      const missingPool = proxyOptions.source === "none" && proxyOptions.proxyPoolId;
+      if (controller.signal.aborted || proxyOptions.source === "error" || missingPool) return null;
+      return resolver(access, { signal: controller.signal, proxyOptions });
+    };
+    return await Promise.race([discovery(), deadline]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const parseOpenAIStyleModels = (data) => {
   if (Array.isArray(data)) return data;
   return data?.data || data?.models || data?.results || [];
@@ -229,7 +376,10 @@ const MODEL_TYPE_TO_KIND = {
   stt: "stt",
   imageToText: "imageToText",
   video: "video",
+  decision: "systemone",
   systemone: "systemone",
+  webSearch: "webSearch",
+  unknown: "unknown",
 };
 
 function modelKind(model) {
@@ -327,39 +477,39 @@ function comboMatchesKinds(combo, kindFilter) {
 // treated as a literal model and publishes the 200k floor. Expand nested
 // names (cycle-guarded) so the published window is the true min across the
 // whole chain.
-function comboSeatLimits(combo, combosByName, visiting = new Set()) {
+function comboSeatLimits(combo, combosByName, resolveCaps, visiting = new Set()) {
   const name = typeof combo?.name === "string" ? combo.name : null;
-  if (name) {
-    if (visiting.has(name)) return { contextWindow: undefined, maxOutput: undefined };
-    visiting.add(name);
-  }
-
-  let contextWindow = Infinity;
-  let maxOutput = Infinity;
+  if (name && visiting.has(name)) return {};
+  if (name) visiting.add(name);
+  const limits = [];
   try {
     for (const seat of Array.isArray(combo?.models) ? combo.models : []) {
       if (typeof seat !== "string") continue;
-      const slash = seat.indexOf("/");
-      if (slash <= 0) {
-        const nested = combosByName.get(seat);
-        if (nested) {
-          const nestedLimits = comboSeatLimits(nested, combosByName, visiting);
-          if (Number.isFinite(nestedLimits.contextWindow)) contextWindow = Math.min(contextWindow, nestedLimits.contextWindow);
-          if (Number.isFinite(nestedLimits.maxOutput)) maxOutput = Math.min(maxOutput, nestedLimits.maxOutput);
-          continue;
-        }
-      }
-      const caps = comboSeatCapabilities(seat) || getCapabilitiesForModel(null, seat);
-      if (Number.isFinite(caps?.contextWindow)) contextWindow = Math.min(contextWindow, caps.contextWindow);
-      if (Number.isFinite(caps?.maxOutput)) maxOutput = Math.min(maxOutput, caps.maxOutput);
+      const nested = !seat.includes("/") && combosByName.get(seat);
+      limits.push(nested
+        ? comboSeatLimits(nested, combosByName, resolveCaps, visiting)
+        : resolveCaps(seat) || getCapabilitiesForModel(null, seat));
     }
   } finally {
     if (name) visiting.delete(name);
   }
+  if (limits.length <= 1) return limits[0] || {};
 
+  const knownMin = (values) => values.every(Number.isFinite) ? Math.min(...values) : undefined;
+  const contextWindow = knownMin(limits.map(seat => seat.contextWindow));
+  const maxOutput = knownMin(limits.map(seat => seat.maxOutput));
+  const hasSelectableWindow = limits.some(seat => seat.maxContextWindow || seat.contextWindows?.length);
+  const maxContextWindow = hasSelectableWindow ? knownMin(limits.map(seat =>
+    seat.maxContextWindow ?? (seat.contextWindows?.length ? Math.max(...seat.contextWindows) : seat.contextWindow)
+  )) : undefined;
+  const commonWindows = limits[0].contextWindows?.filter(window =>
+    limits.every(seat => seat.contextWindows?.includes(window))
+  );
   return {
-    contextWindow: Number.isFinite(contextWindow) ? contextWindow : undefined,
-    maxOutput: Number.isFinite(maxOutput) ? maxOutput : undefined,
+    contextWindow,
+    maxOutput,
+    maxContextWindow,
+    contextWindows: commonWindows?.length ? commonWindows : undefined,
   };
 }
 
@@ -405,6 +555,9 @@ export async function buildModelsList(kindFilter, options = {}) {
   try {
     disabledByAlias = await getDisabledModels();
   } catch (e) {
+    // Keep the GPT-5.6 review-only aliases hidden if their operator settings
+    // cannot be read. An available settings read still controls these IDs.
+    disabledByAlias = { cx: ["gpt-5.6-sol-review", "gpt-5.6-terra-review", "gpt-5.6-luna-review"] };
     console.log("Could not fetch disabled models");
   }
   const isDisabled = (alias, modelId) => Array.isArray(disabledByAlias[alias]) && disabledByAlias[alias].includes(modelId);
@@ -428,12 +581,46 @@ export async function buildModelsList(kindFilter, options = {}) {
   }
 
   const models = [];
+  const subscriptionModels = kindFilter.includes(LLM_KIND) && !skipDynamicFetch
+    ? new Map(["codex", "grok-cli"].map((id) => [id, loadSubscriptionModels(id, activeConnectionByProvider.get(id))]))
+    : new Map();
+  const subscriptionByProvider = new Map();
+  const subscriptionByAlias = new Map();
+  await Promise.all(["codex", "grok-cli"].map(async providerId => {
+    const catalog = await subscriptionModels.get(providerId);
+    const metadataById = new Map((catalog?.models || []).map(model => [model.id, getSubscriptionModelMetadata(model)]));
+    subscriptionByProvider.set(providerId, metadataById);
+    const prefix = activeConnectionByProvider.get(providerId)?.providerSpecificData?.prefix?.trim();
+    for (const alias of [providerId, PROVIDER_ID_TO_ALIAS[providerId], getProviderAlias(providerId), prefix]) {
+      if (alias) subscriptionByAlias.set(alias, { providerId, metadataById });
+    }
+  }));
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
   );
 
   // Lookup map so aggregateComboCapabilities can recursively resolve nested combos
   const comboByName = Object.fromEntries(combos.map((c) => [c.name, c.models]));
+
+  const cloudAliases = new Set(["ollama"]);
+  for (const connection of connections) {
+    if (connection?.provider === "ollama" && connection.providerSpecificData?.prefix) {
+      cloudAliases.add(connection.providerSpecificData.prefix);
+    }
+  }
+  const usesCloud = combos.some(combo => combo.models?.some(seat =>
+    typeof seat === "string" && seat.includes("/") && cloudAliases.has(seat.split("/", 1)[0])));
+  // Both passes must use the same snapshot even if a later read could recover details.
+  let cloudCatalogSnapshot;
+  const getCloudCatalog = () => (
+    cloudCatalogSnapshot ??= resolveOllamaCloudModels(activeConnectionByProvider.get("ollama"))
+  );
+  let cloudCatalog = new Map();
+  if (usesCloud && !skipDynamicFetch) {
+    const catalog = await getCloudCatalog();
+    cloudCatalog = new Map((catalog?.models || []).map(model => [model.id, model.capabilities]));
+  }
+  const resolveComboCaps = seat => comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByAlias);
 
   // Combos first (filtered by kind). Web combos expose `kind` so AI knows search vs fetch.
   for (const combo of combos) {
@@ -446,15 +633,19 @@ export async function buildModelsList(kindFilter, options = {}) {
     if (combo.kind === "webSearch" || combo.kind === "webFetch") {
       entry.kind = combo.kind;
     } else {
-      const comboCaps = aggregateComboCapabilities(combo.models, comboByName, comboSeatCapabilities);
-      if (comboCaps) entry.capabilities = comboCaps;
+      const comboCaps = aggregateComboCapabilities(combo.models, comboByName, resolveComboCaps);
+
       // Any seat can serve the request, so the only window a combo can promise is
       // its smallest. Combo entries were the only models on this endpoint that
       // published no limits at all, which leaves a client to guess from the name —
       // and it guesses high (see the snake_case note on the per-provider path).
-      const { contextWindow, maxOutput } = comboSeatLimits(combo, combosByName);
+      const { contextWindow, maxOutput, maxContextWindow, contextWindows } = comboSeatLimits(combo, combosByName, resolveComboCaps);
+      if (maxContextWindow) entry.max_context_length = maxContextWindow;
+      if (contextWindows) entry.context_windows = contextWindows;
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
+      entry.top_provider = tokenLimits(entry);
+      if (comboCaps) entry.capabilities = { ...comboCaps, contextWindow, maxOutput };
     }
     models.push(entry);
   }
@@ -464,14 +655,23 @@ export async function buildModelsList(kindFilter, options = {}) {
     for (const [alias, providerModels] of Object.entries(PROVIDER_MODELS)) {
       const providerId = ALIAS_TO_PROVIDER_ID[alias] || alias;
       if (!providerMatchesKinds(providerId, kindFilter)) continue;
+      const isOllamaCloud = providerId === "ollama";
+      const listedIds = new Set();
       for (const model of providerModels) {
         if (!kindFilter.includes(modelKind(model))) continue;
-        if (isDisabled(alias, model.id) || isDisabled(providerId, model.id)) continue;
+        const modelId = isOllamaCloud ? normalizeOllamaCloudModelId(model.id) : model.id;
+        const disabled = isOllamaCloud && [alias, providerId].some(key =>
+          disabledByAlias[key]?.some?.(id => normalizeOllamaCloudModelId(id) === modelId));
+        if (disabled || isDisabled(alias, modelId) || isDisabled(providerId, modelId)) continue;
+        if (isOllamaCloud && listedIds.has(modelId)) continue;
+        if (isOllamaCloud) listedIds.add(modelId);
+        const native = resolveSubscriptionMetadata(providerId, modelId);
         models.push({
-          id: `${alias}/${model.id}`,
+          id: `${alias}/${modelId}`,
           object: "model",
           owned_by: alias,
-          capabilities: getCapabilitiesForModel(alias, model.id),
+          ...(!isOllamaCloud && { capabilities: { ...getCapabilitiesForModel(alias, modelId), ...native?.capabilities } }),
+          ...subscriptionWindowFields(native),
         });
       }
     }
@@ -483,8 +683,10 @@ export async function buildModelsList(kindFilter, options = {}) {
       const providerAlias = customModel.providerAlias;
       if (!providerAlias) continue;
 
-      const modelId = String(customModel.id).trim();
+      const rawId = String(customModel.id).trim();
+      const modelId = providerAlias === "ollama" ? normalizeOllamaCloudModelId(rawId) : rawId;
       if (!modelId) continue;
+      if (providerAlias === "ollama" && models.some(model => model.id === `${providerAlias}/${modelId}`)) continue;
 
       models.push({
         id: `${providerAlias}/${modelId}`,
@@ -502,6 +704,18 @@ export async function buildModelsList(kindFilter, options = {}) {
         || getProviderAlias(providerId)
         || staticAlias
       ).trim();
+      const isOllamaCloud = providerId === "ollama";
+      const providerAliases = [outputAlias, staticAlias, providerId];
+      const canonicalId = (id) => {
+        if (typeof id !== "string") return id;
+        const prefix = providerAliases.find(alias => id.startsWith(`${alias}/`));
+        const modelId = prefix ? id.slice(prefix.length + 1) : id;
+        return isOllamaCloud ? normalizeOllamaCloudModelId(modelId) : modelId;
+      };
+      const disabledCloudIds = isOllamaCloud
+        ? new Set(providerAliases.flatMap(alias =>
+          Array.isArray(disabledByAlias[alias]) ? disabledByAlias[alias].map(canonicalId) : []))
+        : null;
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
       let enabledModels = conn?.providerSpecificData?.enabledModels;
       if (providerId === "azure") {
@@ -517,17 +731,20 @@ export async function buildModelsList(kindFilter, options = {}) {
 
       // Build kind lookup for static models so we can filter even when only IDs are exposed
       const staticModelKindById = new Map(
-        providerModels.map((m) => [m.id, modelKind(m)])
+        providerModels.map((m) => [isOllamaCloud ? canonicalId(m.id) : m.id, modelKind(m)])
       );
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
+      const subscriptionMetadataById = subscriptionByProvider.get(providerId);
+      let liveThinkingById = new Map();
+      // Preserve each xAI row's upstream aliases and metadata for publication.
+      let liveEntriesById = new Map();
 
       let rawModelIds = hasExplicitEnabledModels
         ? Array.from(
             new Set(
-              enabledModels.filter(
-                (modelId) => typeof modelId === "string" && modelId.trim() !== "",
-              ),
+              enabledModels.filter(modelId => typeof modelId === "string" && modelId.trim() !== "")
+                .map(modelId => isOllamaCloud ? ollamaCloudAccountModelId(modelId, outputAlias) : modelId),
             ),
           )
         : providerModels.map((model) => model.id);
@@ -540,40 +757,39 @@ export async function buildModelsList(kindFilter, options = {}) {
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      if (liveResolver && !hasExplicitEnabledModels) {
+      const nativeModels = await subscriptionModels.get(providerId);
+      if (liveResolver && (isOllamaCloud ? !skipDynamicFetch : !hasExplicitEnabledModels)) {
         try {
-          const live = await liveResolver(conn);
+          const live = isOllamaCloud
+            ? await getCloudCatalog()
+            : providerId === "grok-cli" ? nativeModels : await liveResolver(conn);
           if (live?.models?.length) {
-            rawModelIds = live.models.map((m) => m.id);
+            if (!hasExplicitEnabledModels) rawModelIds = live.models.map((m) => m.id);
+            liveThinkingById = new Map(live.models.filter((m) => m?.id && m.thinking).map((m) => [canonicalId(m.id), m.thinking]));
             liveModelKindById = new Map(
               live.models
                 .filter((m) => m?.id)
-                .map((m) => [m.id, modelKind(m)])
+                .map((m) => [canonicalId(m.id), modelKind(m)])
             );
             liveCapabilitiesById = new Map(
               live.models
                 .filter((m) => m?.id && m.capabilities)
-                .map((m) => [m.id, m.capabilities])
+                .map((m) => [canonicalId(m.id), m.capabilities])
             );
+            if (providerId === "xai") {
+              liveEntriesById = new Map(
+                live.models
+                  .filter((m) => m?.id)
+                  .map((m) => [m.id, m])
+              );
+            }
           }
         } catch (err) {
           console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
         }
       }
 
-      const modelIds = rawModelIds
-        .map((modelId) => {
-          if (modelId.startsWith(`${outputAlias}/`)) {
-            return modelId.slice(outputAlias.length + 1);
-          }
-          if (modelId.startsWith(`${staticAlias}/`)) {
-            return modelId.slice(staticAlias.length + 1);
-          }
-          if (modelId.startsWith(`${providerId}/`)) {
-            return modelId.slice(providerId.length + 1);
-          }
-          return modelId;
-        })
+      const modelIds = rawModelIds.map(canonicalId)
         .filter((modelId) => typeof modelId === "string" && modelId.trim() !== "");
 
       const customModelKindById = new Map();
@@ -588,7 +804,8 @@ export async function buildModelsList(kindFilter, options = {}) {
           return alias === staticAlias || alias === outputAlias || alias === providerId;
         })
         .map((m) => {
-          const modelId = String(m.id).trim();
+          const rawId = String(m.id).trim();
+          const modelId = isOllamaCloud ? canonicalId(rawId) : rawId;
           if (modelId) customModelKindById.set(modelId, getModelKind(m) || LLM_KIND);
           return modelId;
         })
@@ -603,31 +820,28 @@ export async function buildModelsList(kindFilter, options = {}) {
             fullModel.startsWith(`${providerId}/`)
           );
         })
-        .map((fullModel) => {
-          if (fullModel.startsWith(`${outputAlias}/`)) {
-            return fullModel.slice(outputAlias.length + 1);
-          }
-          if (fullModel.startsWith(`${staticAlias}/`)) {
-            return fullModel.slice(staticAlias.length + 1);
-          }
-          if (fullModel.startsWith(`${providerId}/`)) {
-            return fullModel.slice(providerId.length + 1);
-          }
-          return fullModel;
-        })
+        .map(canonicalId)
         .filter((modelId) => typeof modelId === "string" && modelId.trim() !== "");
 
-      const mergedModelIds = Array.from(new Set([...modelIds, ...customModelIds, ...aliasModelIds]));
+      const mergedModelIds = new Set(isOllamaCloud && hasExplicitEnabledModels
+        ? modelIds
+        : [...modelIds, ...customModelIds, ...aliasModelIds]);
 
       for (const modelId of mergedModelIds) {
         // Resolve kind: prefer custom/live metadata, then static, then ID heuristics.
         const customKind = customModelKindById.get(modelId);
         const liveKind = liveModelKindById.get(modelId);
-        const kind = customKind || liveKind || staticModelKindById.get(modelId) || inferKindFromUnknownModelId(modelId);
+        const reportedKind = isOllamaCloud ? liveKind || customKind : customKind || liveKind;
+        const fallbackKind = isOllamaCloud ? "unknown" : inferKindFromUnknownModelId(modelId);
+        const kind = reportedKind || staticModelKindById.get(modelId) || fallbackKind;
+        if (isOllamaCloud && kind === "embedding") continue;
         // imageToText custom models stay in the LLM list (vision-capable chat models)
         const allowAsLlm = kind === "imageToText" && kindFilter.includes(LLM_KIND);
         if (!kindFilter.includes(kind) && !allowAsLlm) continue;
-        if (isDisabled(outputAlias, modelId) || isDisabled(staticAlias, modelId) || isDisabled(providerId, modelId)) continue;
+        const disabled = disabledCloudIds
+          ? disabledCloudIds.has(modelId)
+          : providerAliases.some(alias => isDisabled(alias, modelId));
+        if (disabled) continue;
 
         const model = {
           id: `${outputAlias}/${modelId}`,
@@ -640,8 +854,20 @@ export async function buildModelsList(kindFilter, options = {}) {
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const caps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
+        const native = kind === LLM_KIND
+          ? resolveSubscriptionMetadata(providerId, modelId, subscriptionMetadataById)
+          : null;
+        const nativeCaps = native?.capabilities;
+        const caps = nativeCaps
+          ? { ...getCapabilitiesForModel(providerId, modelId, catalogProvider), ...liveCaps, ...nativeCaps }
+          : liveCaps || serviceCaps || (kind === LLM_KIND && !isOllamaCloud ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
+        Object.assign(model, subscriptionWindowFields(native));
         if (caps) model.capabilities = caps;
+        if (liveThinkingById.has(modelId)) model.thinking = liveThinkingById.get(modelId);
+        if (isOllamaCloud && kind === "systemone") {
+          model.kind = kind;
+          if (Number.isFinite(caps?.contextWindow)) model.context_length = caps.contextWindow;
+        }
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
         // so clients matching context_length find nothing, fall back to guessing
@@ -655,25 +881,41 @@ export async function buildModelsList(kindFilter, options = {}) {
           // Live-catalog and service-kind capabilities are usually partial
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.
-          if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
+          if (!isOllamaCloud && (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput))) {
             const fallback = getCapabilitiesForModel(providerId, modelId, catalogProvider);
             if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
             if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
           }
           if (Number.isFinite(contextWindow)) model.context_length = contextWindow;
           if (Number.isFinite(maxOutput)) model.max_completion_tokens = maxOutput;
+          model.top_provider = tokenLimits(model);
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
-          const thinkingLevels = getThinkingLevels(providerId, modelId);
+          const thinkingLevels = providerId === "ollama"
+            ? liveThinkingById.get(modelId)?.values.filter(level => typeof level === "string")
+            : getThinkingLevels(providerId, modelId);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
+        }
+        // The live catalog's own metadata rides along with the entry: the other
+        // ids the upstream accepts for this model, its list prices and the
+        // effort values it serves. `thinking_levels` above stays the gateway's
+        // selector contract — it keeps the "none" level that means "send no
+        // effort", which the upstream set does not always declare — so the
+        // upstream set is published under its own name instead of replacing it.
+        const liveEntry = liveEntriesById.get(modelId);
+        if (liveEntry) {
+          if (liveEntry.aliases?.length) model.aliases = liveEntry.aliases;
+          if (liveEntry.pricing) model.pricing = liveEntry.pricing;
+          if (liveEntry.reasoningEfforts?.length) model.reasoning_efforts = liveEntry.reasoningEfforts;
+          if (liveEntry.defaultReasoningEffort) model.default_reasoning_effort = liveEntry.defaultReasoningEffort;
         }
         models.push(model);
       }
 
       // Web search/fetch — provider IS the model, expose as {alias}/search and/or {alias}/fetch with explicit kind
       const providerInfo = AI_PROVIDERS[providerId];
-      if (kindFilter.includes("webSearch") && providerInfo?.searchConfig) {
+      if (kindFilter.includes("webSearch") && (providerInfo?.searchConfig || providerInfo?.searchViaChat)) {
         models.push({
           id: `${outputAlias}/search`,
           object: "model",

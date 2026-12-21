@@ -7,7 +7,8 @@ import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/for
 import { createStreamController } from "../utils/streamHandler.js";
 import { refreshWithRetry } from "../services/tokenRefresh.js";
 import { createRequestLogger } from "../utils/requestLogger.js";
-import { getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
+import { getModelMeta, getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
+import { resolveMiniMaxModels } from "../services/minimaxModels.js";
 import { PROVIDERS } from "../config/providers.js";
 import { createErrorResult, parseUpstreamError, formatProviderError } from "../utils/error.js";
 import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
@@ -65,6 +66,9 @@ export function stripContinuityFields(body) {
 
 export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
   const { provider, model } = modelInfo;
+  if (provider === "ollama" && body._compact === true) {
+    return createErrorResult(501, "Ollama Cloud does not support native Responses compaction");
+  }
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
   const sessionSeed = (() => {
@@ -83,14 +87,24 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   if (bypassResponse) return bypassResponse;
 
   const alias = PROVIDER_ID_TO_ALIAS[provider] || provider;
-  const modelTargetFormat = getModelTargetFormat(alias, model);
+  // A MiniMax model the registry does not list yet goes to an endpoint whose
+  // live catalog advertises it (Messages preferred when both do).
+  const discoveredFormats = provider === "minimax" && !getModelMeta(alias, model)
+    ? (await resolveMiniMaxModels(credentials))?.formatsById?.get(model)
+    : null;
+  const modelTargetFormat = getModelTargetFormat(alias, model) ||
+    (discoveredFormats?.has(FORMATS.CLAUDE) ? FORMATS.CLAUDE : discoveredFormats?.values().next().value);
   // Multi-endpoint providers: pick transport matching sourceFormat → zero translation.
   // Per-model guard: only use the transport when the model declares support for that
   // sourceFormat — opencode-go models differ in endpoint support (kimi/glm only do
   // /chat/completions), so without this guard a claude-format request would wrongly
   // route kimi to /messages.
-  const modelSupportedFormats = getModelSupportedFormats(alias, model);
-  const runtimeTransport = resolveTransport(provider, sourceFormat);
+  const modelSupportedFormats = discoveredFormats ? [...discoveredFormats] : getModelSupportedFormats(alias, model);
+  const matchingTransport = resolveTransport(provider, sourceFormat, credentials);
+  const clientPathSuffix = matchingTransport?.clientPathSuffix;
+  const runtimeTransport = clientPathSuffix && !clientRawRequest?.endpoint?.endsWith(clientPathSuffix)
+    ? null
+    : matchingTransport;
   // Per-model guard: when a model declares supportedFormats, only use the
   // sourceFormat-matched transport if that format is declared (opencode-go models
   // differ — kimi/glm only do /chat/completions). Undeclared models keep the
@@ -101,7 +115,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Spark: supportedFormats ["openai-responses"]) requested by an OpenAI client is
   // translated to the Responses body (`input`) yet POSTed to the default Chat
   // Completions URL, and upstream rejects it: "unknown parameter `input`".
-  const modelTargetTransport = modelTargetFormat ? resolveTransport(provider, modelTargetFormat) : null;
+  const modelTargetTransport = modelTargetFormat ? resolveTransport(provider, modelTargetFormat, credentials) : null;
   const useTransport = (!modelSupportedFormats || modelSupportedFormats.includes(sourceFormat))
     ? runtimeTransport
     : modelTargetTransport;
@@ -145,7 +159,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   const clientRequestedStreaming = body.stream === true || sourceFormat === FORMATS.ANTIGRAVITY || sourceFormat === FORMATS.GEMINI || sourceFormat === FORMATS.GEMINI_CLI;
   const providerRequiresStreaming = PROVIDERS[provider]?.forceStream === true;
-  let stream = providerRequiresStreaming ? true : (body.stream !== false);
+  let stream = providerRequiresStreaming ? true : clientRequestedStreaming;
+
+  // xAI Responses returns JSON when stream is omitted.
+  if (provider === "xai" && sourceFormat === FORMATS.OPENAI_RESPONSES && body.stream === undefined) {
+    stream = false;
+  }
 
   // Image generation models require non-streaming (Google v1internal:generateContent)
   const modelType = getModelType(alias, model);
@@ -547,8 +566,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     if (result) { streamController.handleComplete(); return result; }
   }
 
-  // True non-streaming response
-  if (!stream) {
+  // True non-streaming response (or upstream returned JSON to a non-streaming client)
+  const upstreamContentType = (providerResponse.headers?.get?.('content-type') || '').toLowerCase();
+  const upstreamIsJson = upstreamContentType.includes('application/json');
+  if (!stream || (!clientRequestedStreaming && upstreamIsJson)) {
     const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, trackDone, appendLog });
     streamController.handleComplete();
     return result;

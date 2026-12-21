@@ -63,6 +63,19 @@ describe("MiniMax live discovery", () => {
     expect(ids).not.toContain("MiniMax-B");
   });
 
+  it("replaces a stale protocol list after a successful empty response", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+    const conn = connection("removed");
+    const model = "MiniMax-Removed";
+    await resolveMiniMaxModels(conn, (url) => Response.json({
+      data: url === ANTHROPIC ? [{ id: model }] : [],
+    }));
+    now.mockReturnValue(701000);
+    const result = await resolveMiniMaxModels(conn, () => Response.json({ data: [] }));
+    expect(result.models.some(({ id }) => id === model)).toBe(false);
+    expect(result.formatsById.has(model)).toBe(false);
+  });
+
   it("publishes live IDs in both route lists and honors the explicit gateway model selection", async () => {
     db.connection = connection("routes");
     vi.stubGlobal("fetch", async () => Response.json({ data: [{ id: "MiniMax-Newly-Listed" }] }));

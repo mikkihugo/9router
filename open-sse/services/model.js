@@ -1,4 +1,5 @@
 import REGISTRY from "../providers/registry/index.js";
+import { normalizeOllamaCloudModelId } from "./ollamaCloudModels.js";
 
 // Alias→id derived from registry single-source: id→id, alias→id, aliases[]→id.
 // Media-only providers without a registry transport entry keep explicit aliases here.
@@ -28,6 +29,13 @@ export function resolveProviderAlias(aliasOrId) {
   return ALIAS_TO_PROVIDER_ID[aliasOrId] || aliasOrId;
 }
 
+function modelIdentity(provider, model) {
+  return {
+    provider,
+    model: provider === "ollama" ? normalizeOllamaCloudModelId(model) : model,
+  };
+}
+
 /**
  * Parse model string: "alias/model" or "provider/model" or just alias
  */
@@ -40,9 +48,12 @@ export function parseModel(modelStr) {
   if (modelStr.includes("/")) {
     const firstSlash = modelStr.indexOf("/");
     const providerOrAlias = modelStr.slice(0, firstSlash);
-    const model = modelStr.slice(firstSlash + 1);
     const provider = resolveProviderAlias(providerOrAlias);
-    return { provider, model, isAlias: false, providerAlias: providerOrAlias };
+    return {
+      ...modelIdentity(provider, modelStr.slice(firstSlash + 1)),
+      isAlias: false,
+      providerAlias: providerOrAlias,
+    };
   }
 
   // Alias format (model alias, not provider alias)
@@ -69,18 +80,12 @@ export function resolveModelAliasFromMap(alias, aliases) {
   if (typeof resolved === "string" && resolved.includes("/")) {
     const firstSlash = resolved.indexOf("/");
     const providerOrAlias = resolved.slice(0, firstSlash);
-    return {
-      provider: resolveProviderAlias(providerOrAlias),
-      model: resolved.slice(firstSlash + 1),
-    };
+    return modelIdentity(resolveProviderAlias(providerOrAlias), resolved.slice(firstSlash + 1));
   }
 
   // Or object { provider, model }
   if (typeof resolved === "object" && resolved.provider && resolved.model) {
-    return {
-      provider: resolveProviderAlias(resolved.provider),
-      model: resolved.model,
-    };
+    return modelIdentity(resolveProviderAlias(resolved.provider), resolved.model);
   }
 
   return null;

@@ -11,6 +11,7 @@ import {
   STATUS_POLL_FAST_MS,
   REACHABLE_MISS_THRESHOLD,
   CLIENT_PING_FAST_MS,
+  CLIENT_PING_SLOW_MS,
 } from "./endpointConstants";
 import { clientPingUrl, clientPingAny } from "./endpointPing";
 import useSettingsStore from "@/store/settingsStore";
@@ -54,6 +55,8 @@ export default function APIPageClient({ machineId }) {
   const [tunnelReachable, setTunnelReachable] = useState(false);
   const [tunnelUrl, setTunnelUrl] = useState("");
   const [tunnelPublicUrl, setTunnelPublicUrl] = useState("");
+  const [reachableTunnelUrl, setReachableTunnelUrl] = useState("");
+  const tunnelEndpoint = [tunnelUrl, tunnelPublicUrl].includes(reachableTunnelUrl) ? reachableTunnelUrl : "";
   const [tunnelLoading, setTunnelLoading] = useState(false);
   const [tunnelProgress, setTunnelProgress] = useState("");
   const [tunnelStatus, setTunnelStatus] = useState(null);
@@ -142,11 +145,14 @@ export default function APIPageClient({ machineId }) {
   // "reachable" even when backend DNS (1.1.1.1) hiccups on *.ts.net or *.trycloudflare.com.
   // Adaptive: slow when healthy, fast when degraded; pause when tab hidden.
   useEffect(() => {
+    let active = true;
     const probeBoth = async () => {
       if (document.hidden) return;
       if (tunnelEnabled && (tunnelUrl || tunnelPublicUrl)) {
         const ok = await clientPingAny(tunnelPublicUrl, tunnelUrl);
-        tunnelClientReachableRef.current = ok;
+        if (!active) return;
+        if (ok) setReachableTunnelUrl(ok);
+        tunnelClientReachableRef.current = Boolean(ok);
         if (ok) { tunnelMissRef.current = 0; setTunnelReachable(true); if (!tunnelEverReachableRef.current) { tunnelEverReachableRef.current = true; setTunnelEverReachable(true); } }
         else { tunnelMissRef.current += 1; if (tunnelMissRef.current >= REACHABLE_MISS_THRESHOLD) setTunnelReachable(false); }
       } else {
@@ -154,6 +160,7 @@ export default function APIPageClient({ machineId }) {
       }
       if (tsEnabled && tsUrl) {
         const ok = await clientPingUrl(tsUrl);
+        if (!active) return;
         tsClientReachableRef.current = ok;
         if (ok) { tsMissRef.current = 0; setTsReachable(true); if (!tsEverReachableRef.current) { tsEverReachableRef.current = true; setTsEverReachable(true); } }
         else { tsMissRef.current += 1; if (tsMissRef.current >= REACHABLE_MISS_THRESHOLD) setTsReachable(false); }
@@ -166,9 +173,11 @@ export default function APIPageClient({ machineId }) {
     probeBoth();
     const tunnelHealthy = !tunnelEnabled || tunnelReachable;
     const tsHealthy = !tsEnabled || tsReachable;
-    if (tunnelHealthy && tsHealthy) return;
-    const id = setInterval(probeBoth, CLIENT_PING_FAST_MS);
-    return () => clearInterval(id);
+    const id = setInterval(probeBoth, tunnelHealthy && tsHealthy ? CLIENT_PING_SLOW_MS : CLIENT_PING_FAST_MS);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
   }, [tunnelEnabled, tunnelUrl, tunnelPublicUrl, tsEnabled, tsUrl, tunnelReachable, tsReachable]);
 
   // Client-side reachable only (server no longer probes; watchdog handles backend health).
@@ -297,16 +306,13 @@ export default function APIPageClient({ machineId }) {
   const pingTunnelHealth = async (...urls) => {
     setTunnelLoading(true);
     setTunnelProgress("Waiting for tunnel ready...");
-    const targets = urls.filter(Boolean).map((u) => `${u}/api/health`);
     const start = Date.now();
     while (Date.now() - start < TUNNEL_PING_MAX_MS) {
       await new Promise((r) => setTimeout(r, TUNNEL_PING_INTERVAL_MS));
-      const ok = await Promise.any(targets.map(async (h) => {
-        const p = await fetch(h, { mode: "cors", cache: "no-store" });
-        if (p.ok) return true;
-        throw new Error("not ready");
-      })).catch(() => false);
+      const ok = await clientPingAny(...urls);
       if (ok) {
+        setReachableTunnelUrl(ok);
+        setTunnelReachable(true);
         setTunnelEnabled(true);
         setTunnelLoading(false);
         setTunnelProgress("");
@@ -396,6 +402,7 @@ export default function APIPageClient({ machineId }) {
       if (res.ok) {
         setTunnelEnabled(false);
         setTunnelUrl("");
+        setReachableTunnelUrl("");
         setShowDisableTunnelModal(false);
         setTunnelStatus({ type: "success", message: "Tunnel disabled" });
       } else {
@@ -815,13 +822,13 @@ export default function APIPageClient({ machineId }) {
             <span className={`flex h-9 shrink-0 items-center text-xs font-mono min-w-[88px] ${
               tunnelEnabled ? "text-primary" : "text-text-muted"
             }`}>Tunnel</span>
-            {tunnelEnabled && !tunnelLoading && tunnelReachable ? (
+            {tunnelEnabled && !tunnelLoading && tunnelReachable && tunnelEndpoint ? (
               <>
-                <Input value={`${tunnelPublicUrl || tunnelUrl}/v1`} readOnly aria-label="Tunnel endpoint URL" className="flex-1 font-mono text-sm" inputClassName="h-9 py-0" />
+                <Input value={`${tunnelEndpoint}/v1`} readOnly aria-label="Tunnel endpoint URL" className="flex-1 font-mono text-sm" inputClassName="h-9 py-0" />
                 <button
                   type="button"
                   aria-label="Copy tunnel URL"
-                  onClick={() => copy(`${tunnelPublicUrl || tunnelUrl}/v1`, "tunnel_url")}
+                  onClick={() => copy(`${tunnelEndpoint}/v1`, "tunnel_url")}
                   className="flex size-9 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
                 >
                   <span className="material-symbols-outlined text-[18px]">{copied === "tunnel_url" ? "check" : "content_copy"}</span>

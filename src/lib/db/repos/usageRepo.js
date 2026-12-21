@@ -1,7 +1,8 @@
 import { EventEmitter } from "events";
+import { createHmac, randomBytes } from "node:crypto";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
-import { getMeta, setMeta } from "../helpers/metaStore.js";
+import { getMeta, setMetaIfAbsent, compareAndSetMeta } from "../helpers/metaStore.js";
 
 function maskApiKey(key) {
   if (!key || typeof key !== "string") return null;
@@ -9,6 +10,95 @@ function maskApiKey(key) {
   if (trimmed.length <= 12) return trimmed.charAt(0) + "***";
   // Keep the tail: keys sharing a machine-id prefix (team keys) must not collide.
   return trimmed.slice(0, 8) + "***" + trimmed.slice(-4);
+}
+
+const API_KEY_DIGEST_HEX_LENGTH = 24;
+const USAGE_BUCKET_SUBKEY_CONTEXT = "usage-bucket-v1";
+const USAGE_BUCKET_SECRET_META_KEY = "usageBucketHmacSecret";
+const USAGE_BUCKET_SECRET_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+let cachedUsageSecret = null;
+let cachedUsageBucketKey = null;
+let cachedInstallBucketKey = null;
+let installBucketKeyPromise = null;
+let hasWarnedMissingApiKeySecret = false;
+
+// When API_KEY_SECRET is unset, deriving from its public documented default
+// would keep the offline-guess oracle open. Instead persist a random 32-byte
+// per-install secret in _meta (kept across settings imports) and derive the
+// usage-bucket subkey from it. The in-flight promise dedupes concurrent stats
+// reads so the first read cannot generate a key that a second read overwrites.
+async function getOrCreateInstallBucketKey() {
+  if (!hasWarnedMissingApiKeySecret) {
+    hasWarnedMissingApiKeySecret = true;
+    console.warn("[usageRepo] API_KEY_SECRET is unset; using a persisted per-install random secret for usage-bucket digests");
+  }
+  if (cachedInstallBucketKey) return cachedInstallBucketKey;
+  installBucketKeyPromise ??= (async () => {
+    const stored = await getMeta(USAGE_BUCKET_SECRET_META_KEY, null);
+    if (stored && USAGE_BUCKET_SECRET_HEX_PATTERN.test(stored)) {
+      cachedInstallBucketKey = deriveInstallBucketKey(stored);
+      return cachedInstallBucketKey;
+    }
+    const candidate = randomBytes(32).toString("hex");
+    if (stored === null) {
+      await setMetaIfAbsent(USAGE_BUCKET_SECRET_META_KEY, candidate);
+    } else {
+      await compareAndSetMeta(USAGE_BUCKET_SECRET_META_KEY, stored, candidate);
+    }
+    // Always adopt the canonical stored value: a concurrent first-boot insert
+    // or repair may have won the race above, and its secret is the one every
+    // process must use for consistent bucket ids.
+    const persisted = await getMeta(USAGE_BUCKET_SECRET_META_KEY, null);
+    const secretHex = persisted && USAGE_BUCKET_SECRET_HEX_PATTERN.test(persisted)
+      ? persisted
+      : candidate;
+    cachedInstallBucketKey = deriveInstallBucketKey(secretHex);
+    return cachedInstallBucketKey;
+  })();
+  try {
+    return await installBucketKeyPromise;
+  } catch (error) {
+    installBucketKeyPromise = null;
+    throw error;
+  }
+}
+
+function deriveInstallBucketKey(secretHex) {
+  return createHmac("sha256", Buffer.from(secretHex, "hex"))
+    .update(USAGE_BUCKET_SUBKEY_CONTEXT)
+    .digest();
+}
+
+async function getUsageBucketKey() {
+  const secret = process.env.API_KEY_SECRET;
+  if (secret) {
+    if (secret !== cachedUsageSecret) {
+      cachedUsageSecret = secret;
+      cachedUsageBucketKey = createHmac("sha256", secret).update(USAGE_BUCKET_SUBKEY_CONTEXT).digest();
+    }
+    return cachedUsageBucketKey;
+  }
+  return getOrCreateInstallBucketKey();
+}
+
+// Keyed bucket id over the FULL key, using HMAC-SHA256 under a subkey derived
+// from API_KEY_SECRET (or the persisted per-install secret when unset).
+// An unsalted sha256 exposed via /api/usage/stats is an offline confirmation
+// oracle for low-entropy keys. maskApiKey keeps only first 8 + last 4 chars,
+// so two keys sharing both prefix and suffix would merge under maskApiKey.
+// All three byApiKey paths (daily rollup, overlay, 24h live) hash the same
+// trimmed key so buckets always join, without storing raw keys. Rotating
+// API_KEY_SECRET re-buckets historical and live rows under new digests at read
+// time (rollups retain the local key, so request/token totals are unchanged,
+// but bucket ids do not join across a rotation).
+function digestApiKey(bucketKey, key) {
+  if (!key || typeof key !== "string") return null;
+  return createHmac("sha256", bucketKey).update(key.trim()).digest("hex").slice(0, API_KEY_DIGEST_HEX_LENGTH);
+}
+
+export async function apiKeyDigest(key) {
+  if (!key || typeof key !== "string") return null;
+  return digestApiKey(await getUsageBucketKey(), key);
 }
 
 const PENDING_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
@@ -372,6 +462,7 @@ function loadDaysInRange(adapter, maxDays) {
 
 export async function getUsageStats(period = "all") {
   const db = await getAdapter();
+  const usageBucketKey = await getUsageBucketKey();
 
   const [{ getProviderConnections }, { getApiKeys }, { getProviderNodes }] = await Promise.all([
     import("./connectionsRepo.js"),
@@ -529,17 +620,20 @@ export async function getUsageStats(period = "all") {
         if (dateKey > (stats.byAccount[accountKey].lastUsed || "")) stats.byAccount[accountKey].lastUsed = dateKey;
       }
 
-      for (const [akKey, ak] of Object.entries(day.byApiKey || {})) {
+      for (const ak of Object.values(day.byApiKey || {})) {
         const rawModel = ak.rawModel || "";
         const provider = ak.provider || "";
         const providerDisplayName = providerNodeNameMap[provider] || provider;
         const apiKeyVal = ak.apiKey ? ak.apiKey.trim() : null;
         const keyInfo = apiKeyVal ? apiKeyMap[apiKeyVal] : null;
         const apiKeyMasked = maskApiKey(apiKeyVal);
-        const keyName = keyInfo?.name || (apiKeyVal ? (apiKeyMasked || apiKeyVal.slice(0, 8) + "...") : "Local (No API Key)");
+        const keyName = keyInfo?.name || apiKeyMasked || "Local (No API Key)";
         const apiKeyKey = apiKeyMasked || "local-no-key";
+        // Bucket by full-key digest, never the raw key stored in the daily rollup.
+        const apiKeyId = apiKeyVal ? digestApiKey(usageBucketKey, apiKeyVal) : "local-no-key";
+        const akKey = `${apiKeyId}|${rawModel}|${provider || "unknown"}`;
         if (!stats.byApiKey[akKey]) {
-          stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey, lastUsed: dateKey };
+          stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey, apiKeyId, lastUsed: dateKey };
         }
         stats.byApiKey[akKey].requests += ak.requests || 0;
         stats.byApiKey[akKey].promptTokens += ak.promptTokens || 0;
@@ -591,7 +685,7 @@ export async function getUsageStats(period = "all") {
       }
 
       const apiKeyKey = (e.apiKey && typeof e.apiKey === "string")
-        ? `${e.apiKey}|${e.model}|${e.provider || "unknown"}`
+        ? `${digestApiKey(usageBucketKey, e.apiKey)}|${e.model}|${e.provider || "unknown"}`
         : "local-no-key";
       if (stats.byApiKey[apiKeyKey] && new Date(ts) > new Date(stats.byApiKey[apiKeyKey].lastUsed)) stats.byApiKey[apiKeyKey].lastUsed = ts;
 
@@ -663,19 +757,21 @@ export async function getUsageStats(period = "all") {
         const apiKeyVal = r.apiKey.trim();
         const keyInfo = apiKeyMap[apiKeyVal];
         const apiKeyMasked = maskApiKey(apiKeyVal);
-        const keyName = keyInfo?.name || apiKeyMasked || r.apiKey.slice(0, 8) + "...";
-        // Key by the FULL api key (same as the daily rollup + lastUsed overlay)
-        // — masking here collided all keys sharing a prefix into one bucket.
-        const akKey = `${r.apiKey}|${r.model}|${r.provider || "unknown"}`;
+        const keyName = keyInfo?.name || apiKeyMasked;
+        // Bucket by full-key HMAC digest, matching the daily rollup and lastUsed
+        // overlay: raw keys never leave the server, and keys sharing both
+        // prefix and suffix stay in separate buckets. apiKeyMasked is display-only.
+        const apiKeyId = digestApiKey(usageBucketKey, r.apiKey);
+        const akKey = `${apiKeyId}|${r.model}|${r.provider || "unknown"}`;
         if (!stats.byApiKey[akKey]) {
-          stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel: r.model, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey: apiKeyMasked, lastUsed: r.timestamp };
+          stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel: r.model, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey: apiKeyMasked, apiKeyId, lastUsed: r.timestamp };
         }
         const ake = stats.byApiKey[akKey];
         ake.requests++; ake.promptTokens += promptTokens; ake.completionTokens += completionTokens; ake.cachedTokens += cachedTokens; ake.cost += entryCost;
         if (new Date(r.timestamp) > new Date(ake.lastUsed)) ake.lastUsed = r.timestamp;
       } else {
         if (!stats.byApiKey["local-no-key"]) {
-          stats.byApiKey["local-no-key"] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel: r.model, provider: providerDisplayName, apiKeyMasked: null, keyName: "Local (No API Key)", apiKeyKey: "local-no-key", lastUsed: r.timestamp };
+          stats.byApiKey["local-no-key"] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel: r.model, provider: providerDisplayName, apiKeyMasked: null, keyName: "Local (No API Key)", apiKeyKey: "local-no-key", apiKeyId: "local-no-key", lastUsed: r.timestamp };
         }
         const ake = stats.byApiKey["local-no-key"];
         ake.requests++; ake.promptTokens += promptTokens; ake.completionTokens += completionTokens; ake.cachedTokens += cachedTokens; ake.cost += entryCost;

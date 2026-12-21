@@ -164,10 +164,25 @@ describe("live per-account catalogs", () => {
     },
   ];
 
-  it("asks for commandcode and claude as well", () => {
+  it("requests every supported live account catalog", () => {
     expect(LIVE_CATALOG_PROVIDERS).toEqual(
-      expect.arrayContaining(["cursor", "cline", "clinepass", "zed", "claude", "commandcode"])
+      expect.arrayContaining(["cursor", "cline", "clinepass", "zed", "claude", "commandcode", "minimax"])
     );
+  });
+
+  it("offers a discovered MiniMax model from an active account", () => {
+    const values = collectModelValues(buildModelGroups({
+      connections: [{ id: "c1", provider: "minimax", isActive: true }],
+      liveModels: { minimax: [{ id: "MiniMax-Newly-Listed", name: "MiniMax Newly Listed" }] },
+    }));
+    expect(values).toContain("minimax/MiniMax-Newly-Listed");
+  });
+
+  it("uses the live MiniMax account catalog in the shared model modal", () => {
+    const source = fs.readFileSync(new URL("../../src/shared/components/ModelSelectModal.js", import.meta.url), "utf8");
+    expect(source).toMatch(/useLiveProviderModels\(isOpen,\s*liveConnectionIdsByProvider\.minimax,/);
+    expect(source).toMatch(/minimax:\s*minimaxModels/);
+    expect(source).toMatch(/const hardcoded = \(liveModelsByProvider\[providerId\]\?\.length/);
   });
 
   it("surfaces a commandcode model under its alias", () => {

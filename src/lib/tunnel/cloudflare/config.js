@@ -4,6 +4,7 @@ export const HEALTH_CHECK = {
   timeoutMs: 60000,
   fetchTimeoutMs: 5000,
   dnsTimeoutMs: 2000,
+  staleConfirmationMs: 8000,
 };
 
 export const WORKER_URL = process.env.TUNNEL_WORKER_URL || "https://abc-tunnel.us";

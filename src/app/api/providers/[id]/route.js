@@ -159,6 +159,11 @@ export async function PUT(request, { params }) {
       }
     }
 
+    // Entering an API key on a keyless Muse CLI connection switches it back to HTTP.
+    if (updateData.apiKey && existing.provider === "muse" && updateData.providerSpecificData?.authMode === "muse-cli" && !providerSpecificData?.authMode) {
+      delete updateData.providerSpecificData.authMode;
+    }
+
     const updated = await updateProviderConnection(id, updateData);
 
     return NextResponse.json({ connection: toProviderConnectionResponse(updated) });

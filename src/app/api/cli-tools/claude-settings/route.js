@@ -44,6 +44,19 @@ const buildExaMcpEntry = () => ({
   url: EXA_PLUGIN.url,
 });
 
+const buildSearchMcpEntry = (baseUrl, authToken, searchCombo) => {
+  const normalizedBase = String(baseUrl || "http://localhost:20128/v1").replace(/\/+$/, "");
+  const query = searchCombo ? `?combo=${encodeURIComponent(searchCombo)}` : "";
+  const entry = {
+    type: "http",
+    url: `${normalizedBase}/mcp${query}`,
+  };
+  if (authToken) {
+    entry.headers = { Authorization: `Bearer ${authToken}` };
+  }
+  return entry;
+};
+
 // Get claude settings path based on OS
 const getClaudeSettingsPath = () => {
   const homeDir = os.homedir();
@@ -62,7 +75,16 @@ const readClaudeJson = async () => {
   }
 };
 
-const writeClaudeJsonMcp = async (mcpServers) => {
+// `undefined` leaves an existing entry untouched; `null` deletes it; an object writes it.
+// Passing `undefined` matters for `exa`: when EXA_PLUGIN is absent we must not wipe a
+// hand-written `mcpServers.exa` the user added outside this dashboard.
+const applyMcpEntry = (servers, key, entry) => {
+  if (entry === undefined) return;
+  if (entry) servers[key] = entry;
+  else delete servers[key];
+};
+
+const writeClaudeJsonMcp = async ({ exaEntry, searchEntry } = {}) => {
   const filePath = getClaudeJsonPath();
   let data = {};
   try {
@@ -70,11 +92,14 @@ const writeClaudeJsonMcp = async (mcpServers) => {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  if (mcpServers && Object.keys(mcpServers).length > 0) {
-    data.mcpServers = { ...(data.mcpServers || {}), ...mcpServers };
-  } else if (data.mcpServers) {
-    delete data.mcpServers.exa;
-    if (Object.keys(data.mcpServers).length === 0) delete data.mcpServers;
+  const nextServers = { ...(data.mcpServers || {}) };
+  applyMcpEntry(nextServers, "exa", exaEntry);
+  applyMcpEntry(nextServers, "9router-search", searchEntry);
+
+  if (Object.keys(nextServers).length > 0) {
+    data.mcpServers = nextServers;
+  } else {
+    delete data.mcpServers;
   }
   await fs.writeFile(filePath, JSON.stringify(data, null, 2));
 };
@@ -137,6 +162,7 @@ export async function GET() {
       compactModel: readCompactHeaders(settings?.env).model,
       has9Router,
       exaMcpEnabled: !!claudeJson?.mcpServers?.exa,
+      searchMcpEnabled: !!claudeJson?.mcpServers?.["9router-search"],
       settingsPath: getClaudeSettingsPath(),
     });
   } catch (error) {
@@ -151,7 +177,7 @@ export async function GET() {
 // POST - Backup old fields and write new settings
 export async function POST(request) {
   try {
-    const { env, exaMcpEnabled, autoCompactWindow, compactModel } = await request.json();
+    const { env, exaMcpEnabled, searchMcpEnabled, searchCombo, autoCompactWindow, compactModel } = await request.json();
 
     if (!env || typeof env !== "object" || Array.isArray(env)) {
       return NextResponse.json({ error: "Invalid env object" }, { status: 400 });
@@ -211,10 +237,20 @@ export async function POST(request) {
     if (compactModel !== undefined) setCompactModel(newSettings, compactModel.trim());
     await fs.writeFile(settingsPath, JSON.stringify(newSettings, null, 2));
 
-    // Exa MCP toggle — write to ~/.claude.json (CLI reads mcpServers from here).
-    if (EXA_PLUGIN) {
-      await writeClaudeJsonMcp(exaMcpEnabled ? { exa: buildExaMcpEntry() } : null);
-    }
+    // MCP toggles — write to ~/.claude.json (CLI reads mcpServers from here).
+    // Uses the effective ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN so 9router-search
+    // works identically over localhost, Tailscale, and Cloudflare Tunnel.
+    await writeClaudeJsonMcp({
+      // `undefined` when EXA_PLUGIN is absent: leave any user-authored `exa` entry alone.
+      exaEntry: EXA_PLUGIN ? (exaMcpEnabled ? buildExaMcpEntry() : null) : undefined,
+      searchEntry: searchMcpEnabled
+        ? buildSearchMcpEntry(
+            newSettings.env?.ANTHROPIC_BASE_URL,
+            newSettings.env?.ANTHROPIC_AUTH_TOKEN,
+            searchCombo
+          )
+        : null,
+    });
 
     return NextResponse.json({
       success: true,
@@ -273,8 +309,9 @@ export async function DELETE() {
       }
     }
 
-    // Remove injected MCP servers (Exa) from ~/.claude.json
-    await writeClaudeJsonMcp(null);
+    // Remove injected MCP servers (Exa + 9router-search) from ~/.claude.json.
+    // Explicit `null` = delete; omitting a key would now leave it untouched.
+    await writeClaudeJsonMcp({ exaEntry: null, searchEntry: null });
 
     // Write updated settings
     await fs.writeFile(settingsPath, JSON.stringify(currentSettings, null, 2));

@@ -15,5 +15,12 @@ export async function register() {
 
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
+
+    // API-only deployments never load the dashboard layout.
+    try {
+      await import("@/shared/services/bootstrap");
+    } catch (error) {
+      console.error("[Bootstrap] startup import failed:", error.message);
+    }
   }
 }

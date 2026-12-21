@@ -4,7 +4,7 @@
 
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
 import { classifyClaudeError } from "../utils/claudeCloaking.js";
-import { unavailableResponse } from "../utils/error.js";
+import { isRequestScopedErrorResponse, unavailableResponse } from "../utils/error.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { parseModel } from "./model.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
@@ -550,8 +550,9 @@ export async function handleComboChat({
         continue;
       }
 
+      const localRequestError = isRequestScopedErrorResponse(result);
       // If the model that failed was the session-sticky model, clear it so next turns re-evaluate
-      if (comboStrategy === "smart" && sessionId && modelStr === activeStickyModel) {
+      if (!localRequestError && comboStrategy === "smart" && sessionId && modelStr === activeStickyModel) {
         clearStickyComboSession(comboName, sessionId);
       }
 
@@ -581,7 +582,7 @@ export async function handleComboChat({
       const claudeError = provider === "claude"
         ? classifyClaudeError(result.status, errorText, result.headers)
         : null;
-      const { shouldFallback, cooldownMs, requestScoped } = claudeError
+      const fallback = claudeError
         ? {
             shouldFallback: !claudeError.requestScoped,
             cooldownMs: claudeError.cooldownMs || 0,
@@ -589,12 +590,14 @@ export async function handleComboChat({
           }
         : checkFallbackError(result.status, errorText, 0, provider);
 
+      const { shouldFallback, cooldownMs } = fallback;
+      const requestScoped = localRequestError || fallback.requestScoped;
       if (!shouldFallback && !requestScoped) {
         log.warn("COMBO", `Model ${modelStr} failed (no fallback)`, { status: result.status });
         return result;
       }
 
-      // A request-scoped 4xx (validation failure, unsupported parameter, context
+      // A request-scoped error (validation failure, unsupported operation, context
       // overflow) says this member cannot serve THIS request — not that the
       // credential is unhealthy. Members run on different providers with
       // different validation, so the next member may well serve it. Advance

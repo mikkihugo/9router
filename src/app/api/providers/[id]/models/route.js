@@ -3,6 +3,7 @@ import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
+import { resolveOllamaCloudModels, ollamaCloudAccountModelId } from "open-sse/services/ollamaCloudModels.js";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
@@ -10,6 +11,7 @@ import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
+import { resolveXaiModels, mergeCuratedXaiModels } from "open-sse/services/xaiModels.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
@@ -17,6 +19,14 @@ import { resolveClineModels, resolveClinepassModels } from "open-sse/services/cl
 import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { resolveMuseModels } from "open-sse/services/museModels.js";
+import {
+  KEYED_OPENAI_MODELS_URL_BY_PROVIDER,
+  isListingProxyUnusable,
+  resolveKeyedOpenAiModels,
+} from "open-sse/services/keyedOpenAiModels.js";
+import { isMuseCliConnection } from "open-sse/services/museCli.js";
+import { resolveMuseCliModels } from "open-sse/services/museCliModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
@@ -114,6 +124,18 @@ const createOpenAIModelsConfig = (url) => ({
   authHeader: "Authorization",
   authPrefix: "Bearer ",
   parseResponse: parseOpenAIStyleModels
+});
+
+const createKeyedModelsConfig = (providerId) => ({
+  customResolver: async (connection) => {
+    const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+    if (isListingProxyUnusable(proxy)) {
+      return { models: getStaticProviderModels(providerId), warning: `${providerId} proxy settings unavailable; using static catalog.` };
+    }
+    const result = await resolveKeyedOpenAiModels(providerId, connection, { forceRefresh: true, proxyOptions: proxy });
+    if (result.models.length) return { models: result.models };
+    return { models: getStaticProviderModels(providerId), warning: result.warning };
+  },
 });
 
 const normalizeRoutedNousModels = (data) => normalizeNousModels(data).map((model) => ({
@@ -216,13 +238,33 @@ function buildQoderModelsResolver(providerId) {
 
 // Provider models endpoints configuration
 const PROVIDER_MODELS_CONFIG = {
-  "muse": {
-    url: "https://api.meta.ai/v1/models",
-    method: "GET",
-    headers: { "Content-Type": "application/json", "x-api-version": "1.0.0" },
-    authHeader: "Authorization",
-    authPrefix: "Bearer ",
-    parseResponse: (data) => data.data || [],
+  muse: {
+    customResolver: async (connection) => {
+      // Local Muse Code CLI connections hold no API key and use no HTTP proxy:
+      // list via the shared `muse serve` host over MSP.
+      if (isMuseCliConnection(connection)) {
+        const result = await resolveMuseCliModels({ forceRefresh: true });
+        if (result.models.length) return { models: result.models };
+        return {
+          models: getStaticProviderModels("muse"),
+          warning: result.warning || "Muse Code CLI returned no live models; using static catalog.",
+        };
+      }
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      // Do not send the token directly (#4333); show the static list.
+      if (isListingProxyUnusable(proxy)) {
+        return { models: getStaticProviderModels("muse"), warning: "Muse proxy settings unavailable; using static catalog." };
+      }
+      const result = await resolveMuseModels(
+        { accessToken: connection.accessToken, apiKey: connection.apiKey },
+        { forceRefresh: true, proxyOptions: proxy },
+      );
+      if (result.models.length) return { models: result.models };
+      return {
+        models: getStaticProviderModels("muse"),
+        warning: result.warning || "Muse returned no live models; using static catalog.",
+      };
+    },
   },
   // OAuth (sk-ant-oat) token: Bearer + oauth beta header. Live list lets new
   // Claude models show up without waiting for a 9router release.
@@ -378,7 +420,54 @@ const PROVIDER_MODELS_CONFIG = {
   // OpenAI-compatible API key providers
   deepseek: createOpenAIModelsConfig("https://api.deepseek.com/models"),
   groq: createOpenAIModelsConfig("https://api.groq.com/openai/v1/models"),
-  xai: createOpenAIModelsConfig("https://api.x.ai/v1/models"),
+  // xAI: the live catalog carries the context window, the other ids xAI accepts
+  // for a model, its effort values and its list prices (services/xaiModels.js).
+  // The generic OpenAI-style config cannot serve it: it never refreshes a
+  // rejected OAuth token and answers an upstream refusal with an error instead
+  // of a catalog. The curated entries fill the kinds the live catalog does not
+  // serve (stt/tts, media) and are the fallback when the fetch fails.
+  xai: {
+    customResolver: async (connection) => {
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      // A failed proxy resolution must not fall through to a direct request.
+      const result = proxy.source === "error"
+        ? { models: [], warning: "xAI model discovery skipped: the connection proxy could not be resolved." }
+        : await resolveXaiModels({
+        accessToken: connection.accessToken,
+        apiKey: connection.apiKey,
+        refreshToken: connection.refreshToken,
+        providerSpecificData: connection.providerSpecificData || {},
+      }, {
+        log: console,
+        // The dashboard asks on demand and must see the current catalog.
+        forceRefresh: true,
+        proxyOptions: {
+          connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+          connectionProxyUrl: proxy.connectionProxyUrl || "",
+          connectionNoProxy: proxy.connectionNoProxy || "",
+          vercelRelayUrl: proxy.vercelRelayUrl || "",
+          strictProxy: proxy.strictProxy === true,
+          // The pool the connection names marks a proxy as intended: with a strict
+          // pool that resolved to nothing, proxyAwareFetch refuses instead of
+          // leaving over the direct address.
+          proxyPoolId: proxy.proxyPoolId || undefined,
+        },
+        onCredentialsRefreshed: async (refreshed) => {
+          await updateProviderCredentials(connection.id, {
+            ...refreshed,
+            existingProviderSpecificData: connection.providerSpecificData || {},
+          });
+        },
+      });
+      if (result.models.length) {
+        return { models: mergeCuratedXaiModels(result.models, getStaticProviderModels("xai")) };
+      }
+      return {
+        models: getStaticProviderModels("xai"),
+        warning: result.warning || "xAI returned no live models; using static catalog.",
+      };
+    },
+  },
   mistral: createOpenAIModelsConfig("https://api.mistral.ai/v1/models"),
   perplexity: createOpenAIModelsConfig("https://api.perplexity.ai/v1/models"),
   "perplexity-agent": createOpenAIModelsConfig("https://api.perplexity.ai/v1/models"),
@@ -389,7 +478,30 @@ const PROVIDER_MODELS_CONFIG = {
   nebius: createOpenAIModelsConfig("https://api.studio.nebius.ai/v1/models"),
   siliconflow: createOpenAIModelsConfig("https://api.siliconflow.com/v1/models"),
   hyperbolic: createOpenAIModelsConfig("https://api.hyperbolic.xyz/v1/models"),
-  ollama: createOpenAIModelsConfig("https://ollama.com/api/tags"),
+  // Key-listed OpenAI-style providers: the same resolver as /v1/models (connection
+  // proxy, chat ids only, status-only warnings), fresh on every import.
+  ...Object.fromEntries(
+    Object.keys(KEYED_OPENAI_MODELS_URL_BY_PROVIDER).map((providerId) => [providerId, createKeyedModelsConfig(providerId)]),
+  ),
+  ollama: { customResolver: async (connection) => {
+    const result = await resolveOllamaCloudModels(connection);
+    if (!result) return { error: "Ollama Cloud catalog unavailable", status: 502 };
+    const { enabledModels, prefix } = connection.providerSpecificData || {};
+    const allow = Array.isArray(enabledModels) && enabledModels.length
+      ? new Set(enabledModels.map(id => ollamaCloudAccountModelId(id, prefix))) : null;
+    const pickerKinds = { llm: "llm", imageToText: "llm", decision: "systemone" };
+    const models = result.models
+      .filter(model => pickerKinds[model.kind] && (!allow || allow.has(ollamaCloudAccountModelId(model.id))))
+      .map((model) => {
+        const levels = model.thinking?.values.filter(level => typeof level === "string");
+        return {
+          ...model,
+          kind: pickerKinds[model.kind],
+          ...(levels?.length ? { thinking_levels: levels } : {}),
+        };
+      });
+    return { models };
+  } },
   // ollama-local: url resolved dynamically below via providerSpecificData.baseUrl
   nanobanana: createOpenAIModelsConfig("https://api.nanobananaapi.ai/v1/models"),
   chutes: createOpenAIModelsConfig("https://llm.chutes.ai/v1/models"),
@@ -401,7 +513,6 @@ const PROVIDER_MODELS_CONFIG = {
   tokenharbor: createOpenAIModelsConfig("https://tokenharbor.ai/v1/models"),
   dahl: createOpenAIModelsConfig("https://inference.dahl.global/v1/models"),
   atria: createOpenAIModelsConfig("https://api.atria-asi.ai/v1/models"),
-  agnes: createOpenAIModelsConfig("https://apihub.agnes-ai.com/v1/models"),
   bai: createOpenAIModelsConfig("https://api.b.ai/v1/models"),
   kimchi: {
     customResolver: async (connection) => {
@@ -727,7 +838,7 @@ export async function GET(request, { params }) {
       return NextResponse.json({
         provider: connection.provider,
         connectionId: connection.id,
-        models: withModelCapabilities(connection.provider, result.models),
+        models: connection.provider === "ollama" ? result.models : withModelCapabilities(connection.provider, result.models),
         ...(result.warning ? { warning: result.warning } : {})
       });
     }

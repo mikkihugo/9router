@@ -1,4 +1,5 @@
 import { PROVIDER_MODELS } from "open-sse/config/providerModels.js";
+import { normalizeOllamaCloudModelId, resolveOllamaCloudModels } from "open-sse/services/ollamaCloudModels.js";
 import { AI_PROVIDERS, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { getModelKind } from "@/shared/constants/models";
 
@@ -9,6 +10,7 @@ const KIND_ENDPOINT = {
   stt: "/v1/audio/transcriptions",
   embedding: "/v1/embeddings",
   imageToText: "/v1/chat/completions",
+  systemone: "/v1/systemone",
   webSearch: "/v1/search",
   webFetch: "/v1/fetch",
 };
@@ -42,32 +44,49 @@ function buildInfo({ alias, providerId, model, kind, providerInfo }) {
 
 // id format: "{alias}/{modelId}" - alias may also be providerId
 // requestedKind: optional, disambiguates duplicate ids across kinds (e.g. gemini-2.5-pro llm vs stt)
-function lookup(fullId, requestedKind) {
+async function lookup(fullId, requestedKind) {
   if (!fullId || !fullId.includes("/")) return null;
   const slash = fullId.indexOf("/");
   const alias = fullId.slice(0, slash);
-  const modelId = fullId.slice(slash + 1);
   const providerId = ALIAS_TO_ID[alias] || alias;
+  const requestedModelId = fullId.slice(slash + 1);
+  const modelId = providerId === "ollama" ? normalizeOllamaCloudModelId(requestedModelId) : requestedModelId;
   const providerInfo = AI_PROVIDERS[providerId];
+
+  if (providerId === "ollama" && requestedModelId !== "fetch") {
+    const catalog = await resolveOllamaCloudModels();
+    if (catalog) {
+      const model = catalog.models.find(row => row.id === modelId);
+      const kind = model?.kind === "decision" ? "systemone" : model?.kind;
+      if (!kind || kind === "embedding" || kind === "unknown" || kind === "webSearch") return null;
+      if (requestedKind && requestedKind !== kind && !(requestedKind === "llm" && kind === "imageToText")) return null;
+      const info = buildInfo({ alias, providerId, model, kind, providerInfo });
+      if (model.capabilities?.contextWindow) info.contextWindow = model.capabilities.contextWindow;
+      if (model.thinking) info.thinking = model.thinking;
+      return info;
+    }
+  }
 
   // PROVIDER_MODELS lookup (by alias key, fallback to providerId)
   const list = PROVIDER_MODELS[alias] || PROVIDER_MODELS[providerId] || [];
+  // Static Ollama ids may carry a `:cloud` tag that the canonical request id has lost.
+  const matchesId = (x) => x.id === modelId || (providerId === "ollama" && normalizeOllamaCloudModelId(x.id) === modelId);
   const m = requestedKind
-    ? list.find((x) => x.id === modelId && getModelKind(x, "llm") === requestedKind)
-    : list.find((x) => x.id === modelId);
+    ? list.find((x) => matchesId(x) && getModelKind(x, "llm") === requestedKind)
+    : list.find(matchesId);
   if (m) {
     const kind = getModelKind(m, "llm");
     return buildInfo({ alias, providerId, model: m, kind, providerInfo });
   }
 
   // Web search/fetch — virtual model id "search" / "fetch"
-  if (modelId === "search" && providerInfo?.searchConfig) {
+  if (requestedModelId === "search" && (providerInfo?.searchConfig || providerInfo?.searchViaChat)) {
     return buildInfo({
       alias, providerId, kind: "webSearch", providerInfo,
       model: { id: "search", name: `${providerInfo.name} Search`, params: ["query", "max_results", "country", "language", "time_range", "domain_filter", "search_type"] },
     });
   }
-  if (modelId === "fetch" && providerInfo?.fetchConfig) {
+  if (requestedModelId === "fetch" && providerInfo?.fetchConfig) {
     return buildInfo({
       alias, providerId, kind: "webFetch", providerInfo,
       model: { id: "fetch", name: `${providerInfo.name} Fetch`, params: ["url", "format", "max_characters"] },
@@ -93,7 +112,7 @@ export async function GET(request) {
       { status: 400, headers: { "Access-Control-Allow-Origin": "*" } },
     );
   }
-  const info = lookup(id, kind);
+  const info = await lookup(id, kind);
   if (!info) {
     return Response.json(
       { error: { message: `Model not found: ${id}`, type: "not_found" } },

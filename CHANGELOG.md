@@ -1,3 +1,28 @@
+# Unreleased (fork)
+
+## Fixes
+- **Models**: the synced models.dev catalog now carries context and output limits for every model a registered gateway lists upstream, not only the ones the static registry enumerates. The registry is a curated subset — opencode-go declares 45 of models.dev's 51, so `ocg/longcat-2.5` had no entry and fell through the hand-written tables to the 200000/64000 default floor against upstream's 1000000/262144. Limits stay scoped to local ids requests arrive with, a gateway outside the registry keeps filing under its own upstream id, and `build()` detaches the installed catalog while it resolves so a repeated run cannot drop its own deltas. Ported from upstream PR decolua/9router#5241 (`8cadb804`), keeping the fork's custom-gateway limits.
+- **Models**: `/v1/models` entries now publish OpenRouter's nested `top_provider` block with the same `context_length` / `max_completion_tokens` values, so OpenRouter-format clients (the opencode discovery provider) read the output limit instead of falling back to their own per-model table.
+
+## Features
+- **Ollama server**: the gateway now answers as a full Ollama server at the host root: `/api/chat` and `/api/generate` (streaming NDJSON by default), `/api/embed`, `/api/embeddings`, `/api/ps` (always empty), `/api/version` (adds `version`), and `501` for the model-store routes (`create`, `copy`, `delete`, `pull`, `push`, `blobs`). Same access rule as `/v1`. The role map separating Ollama Cloud (upstream provider), the Ollama server API and a local Ollama process is the header comment of `open-sse/services/ollamaServer.js`.
+- **Ollama**: `POST /api/show` returns a model's context length (`model_info["<family>.context_length"]`) and capabilities (completion, tools, vision, thinking; embedding for embedding models) from the same list as `/v1/models` plus the embedding models, with the `/v1` access rule; `/api/tags` entries now carry a `details` block (family from the provider prefix, other fields empty).
+- **Ollama**: `GET /api/tags` lists every model, combo and custom model the gateway routes (the `/v1/models` list, filtered by the calling key) instead of two placeholder entries, and follows the `/v1` access rule: open on loopback, API key required remotely. `modified_at` is the epoch until the model list carries creation times. Each entry carries `digest` (SHA-256 of the model id; the official `ollama list` prints its first 12 characters and crashes on an empty one). Size is omitted; `details` carries the family (from `/api/show`'s model info).
+- **Ollama**: Cloud is native `/api/chat` again, identical to upstream; the `/v1` chat and Responses transports and the Responses default are dropped. Static fallback ids carrying `:cloud` now resolve through `/v1/models/info` while the catalog is down.
+- **xAI**: resolve the live model catalog from `GET https://api.x.ai/v1/models` with the connection's API key or OAuth token (refreshed and retried on a rejected token), so the dashboard provider page and `GET /v1/models` publish the current Grok lineup with its context window, the other ids xAI accepts for a model, the effort values it serves and its list prices. The curated entries stay the fallback for the kinds the live catalog does not serve (stt/tts/media) and for a failed fetch, and Chat Completions remains the base lane with only the multi-agent family on Responses.
+
+## Fixes
+- **MiniMax plan limit**: a "Token Plan usage limit" error (402 or 429, also on the MiniMax sign-in provider) now locks the whole account for up to 30 minutes instead of one model, since the quota is shared by every model; before, each model was retried on the exhausted account every 2 to 5 minutes. The lock is released early when MiniMax's quota endpoint (`remains_percent`) shows capacity again, checked at most every 5 minutes per account. A Muse `client_attestation_denied` refusal (subscription key used outside the Muse Code client) also locks the whole account instead of one model.
+- **MiniMax search**: call the M Plan route `POST https://api.minimax.io/v1/coding_plan/search` (`{q}`) instead of the chat-completion route on the CN host, which rejected the global key and a `web_search` tool without a function. A non-zero `base_resp` code in an HTTP 200 body (2067 plan limit, 2049 invalid key) is now a failure, so search combos fall back instead of returning an empty success.
+- **MiniMax**: route a live-discovered model that has no registry entry to an endpoint whose catalog advertises it (Messages preferred), let an empty catalog answer replace a stale list, and show live MiniMax models in the dashboard picker.
+- **Nix**: keep the Bun dependency tree in a directory named `node_modules` so `wreq-js` finds `@wreq-js/binding-linux-x64-gnu`; the build now fails if `wreq-js` cannot load.
+- **xAI routing**: every multi-agent spelling xAI advertises (`grok-4.20-multi-agent-0309`, `grok-4.20-multi-agent`, `grok-4.20-multi-agent-latest`) now reaches `POST https://api.x.ai/v1/responses`. The curated registry pinned one id only, so the advertised aliases fell through to the Chat Completions lane, where the upstream answers 400 "Multi Agent requests are not allowed on chat completions". A static family rule (the pattern the OpenCode endpoint families already use) keeps the registry the routing authority — the live catalog supplies ids and metadata, never the lane. Every other Grok model stays on Chat Completions.
+- **xAI dashboard**: the provider page consumes the live catalog for xAI, so it no longer lists retired entries such as `grok-3`; a failed fetch falls back to the curated rows and the reason is shown. The page decision moved next to the page (`liveModelCatalog.js`) and is shared with the other live-catalog providers.
+- **xAI OAuth**: a refused token refresh no longer writes the upstream error body into a log or into an error message. The body can carry an account, a team, an email or a request id; only the HTTP status and the OAuth error code (`invalid_grant`, `invalid_request`) survive, and the sign-in-gone classification is unchanged.
+- **xAI discovery**: the live catalog request is bounded by an 8 s timeout that covers the request, the body read and the parse, so a stalled xAI or proxy answer falls back to the curated catalog instead of delaying the listings.
+- **xAI metadata**: a malformed live row no longer publishes authoritative false metadata — a missing or empty price yields no pricing instead of `0`, a fractional context length is rejected, aliases are trimmed and deduplicated, and only non-empty string effort values are kept.
+- **xAI cache**: the per-credential catalog cache prunes expired entries on every resolution (not only after a successful fetch) and is capped at 32 accounts.
+
 # v0.6.3 (2026-12-15)
 
 ## Features
@@ -16,7 +41,7 @@
 - **Models**: when every active API key is restricted, model tests select a key whose allow list matches the requested model (including the chat context marker), and test errors show under compatible-provider model rows. (thanks @mj10612, #6109)
 - **Providers**: count OAuth connections on API Key provider cards for dual-auth providers such as OpenDesign Go and OpenCode Go/Zen so card stats, status filters and toggles match the detail page. (thanks @hafizhlf, #6112)
 - **Command Code**: send CLI version 1.96.1 in the `x-command-code-version` identity header so requests pass the upstream version gate. (thanks @shroomgaze, #6107)
-  
+
 # v0.6.2 (2026-12-13)
 
 ## Features

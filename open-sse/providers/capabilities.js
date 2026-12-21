@@ -206,7 +206,7 @@ export const MODEL_CAPABILITIES = {
   // Kimi Code's official ids omit the "kimi-" platform prefix.
   "k3.1-pro":          { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 131072 },
   "k3.1-pro-highspeed": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 131072 },
-  "kimi-for-coding":   { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 262144, maxOutput: 65536 },
+  "kimi-for-coding":   { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 65536 },
   "kimi-for-coding-highspeed": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 262144, maxOutput: 65536 },
   "kimi-k2.7-code":    { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 262144, maxOutput: 65536 },
   "kimi-k2.7-code-highspeed": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "kimi", thinkingCanDisable: false, contextWindow: 262144, maxOutput: 65536 },
@@ -256,6 +256,28 @@ const CODEX_EXTENDED_CAPS = { ...CODEX_GPT_56_DEFAULT_CAPS, contextWindow: 87200
 // Keep the GPT feature/output fields because provider overrides short-circuit
 // the generic pattern rather than merging with it.
 const DEVIN_CLI_GPT_CAPS = { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 200000, maxOutput: 128000 };
+
+// Muse Code subscription / Meta Model API reasoning lineup (Spark, Ember,
+// Wonder, plain and -contributor): the Muse Code CLI catalog lists every one
+// of them at 1007997 context / 128000 output. muse-spark-1.1 is absent from
+// the CLI catalog but carries the same limits on Meta's pay-as-you-go pricing
+// page. Meta's HTTP /v1/models returns ids only, so these constants are the
+// single fallback source when the live listing (or SDK model/list) has none.
+export const MUSE_CONTEXT_WINDOW = 1007997;
+export const MUSE_MAX_OUTPUT = 128000;
+const MUSE_REASONING_CAPABILITIES = {
+  vision: true,
+  reasoning: true,
+  thinkingFormat: "openai",
+  contextWindow: MUSE_CONTEXT_WINDOW,
+  maxOutput: MUSE_MAX_OUTPUT,
+};
+
+export function isMuseReasoningModel(modelId) {
+  if (typeof modelId !== "string") return false;
+  const base = modelId.includes("/") ? modelId.split("/").pop() : modelId;
+  return /^muse-(?:spark|ember|wonder)(?:$|[-_.\d])/i.test(base);
+}
 
 /**
  * Provider-specific capability overrides. Keyed by provider alias/id.
@@ -450,11 +472,9 @@ export const PROVIDER_CAPABILITIES = {
   },
   // Ollama Cloud — the generic *deepseek-v4* pattern misses the vision badge
   // the library page publishes for this model (text+image in, 1M context).
-  // ponytail: thinkingFormat stays "deepseek" to preserve today's body shape;
-  // Ollama's native toggle is the top-level `think` field (bool or
-  // low/medium/high/max), which no format in thinkingUnified.js emits yet —
-  // openai-to-ollama.js drops it. Wire a "think" format when thinking on
-  // Ollama Cloud is actually needed.
+  // thinkingFormat "deepseek" applies on the OpenAI-shaped lanes only: on the native
+  // Ollama wire (target format "ollama") thinkingUnified.js writes Ollama's own
+  // top-level `think` field instead, whatever the model's thinkingFormat.
   "ollama": {
     "deepseek-v4.1-flash:cloud": { vision: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1000000, maxOutput: 384000 },
   },
@@ -484,7 +504,9 @@ export const PROVIDER_CAPABILITIES = {
   // is adaptive effort via output_config (claude-adaptive). Limits from
   // magpie's minimax plugin static catalog (live probes pending). M2.7 pair
   // always thinks and takes no effort knob in MiniMax Code itself.
+  // The API-key "minimax" table is upstream's, at the top of this object.
   "minimax-code": {
+    "MiniMax-M4":                 { vision: true, reasoning: true, thinkingFormat: "claude-adaptive", thinkingCanDisable: false, contextWindow: 400000, maxOutput: 128000 },
     "MiniMax-M3.1-Flash-Preview": { vision: true, reasoning: true, thinkingFormat: "claude-adaptive", thinkingCanDisable: false, contextWindow: 512000, maxOutput: 128000 },
     "MiniMax-M3":                 { vision: true, reasoning: true, thinkingFormat: "claude-adaptive", contextWindow: 512000, maxOutput: 128000 },
     "MiniMax-M2.7":               { reasoning: true, thinkingFormat: "claude-adaptive", thinkingCanDisable: false, contextWindow: 200000, maxOutput: 128000 },
@@ -750,7 +772,7 @@ export const PATTERN_CAPABILITIES = [
   { pattern: "*laguna*",        caps: { reasoning: true, thinkingFormat: "openai", contextWindow: 200000, maxOutput: 32000 } },
 
 
-  // ── OpenCode Free Muse Spark (multimodal text+image; OpenAI Responses reasoning supports up to xhigh) ─
+  // ── OpenCode / reseller Muse Spark (multimodal text+image; the "muse" provider itself resolves above) ─
   { pattern: "*muse*spark*",    caps: { vision: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 131072 } },
   // ── Others ───────────────────────────────────────────────────────
   { pattern: "*hunyuan*",       caps: { reasoning: true, thinkingFormat: "hunyuan", contextWindow: 262144, maxOutput: 262144 } },
@@ -844,7 +866,12 @@ export function setCatalogSource(source) {
   if (typeof globalThis !== "undefined") globalThis.__9rCatalogSource = source;
 }
 
-function getCatalogSource() {
+/**
+ * The installed catalog reader, or null when none is.
+ * @returns {{ getModalities: (provider: string, model: string) => object|null,
+ *             getLimits: (provider: string, model: string) => object|null } | null} source
+ */
+export function getCatalogSource() {
   if (typeof globalThis === "undefined") return catalogSource;
   return globalThis.__9rCatalogSource || null;
 }
@@ -884,10 +911,15 @@ function refine(base, catalogProvider, model, provider) {
       }
     }
 
-    const limits = source.getLimits(catalogProvider, model);
-    if (limits) {
-      if (limits.contextWindow > 0) result.contextWindow = limits.contextWindow;
-      if (limits.maxOutput > 0) result.maxOutput = limits.maxOutput;
+    // The CLI-verified Muse table stays authoritative for limits even if a
+    // future muse -> meta PROVIDER_ALIASES entry files models.dev's differing
+    // numbers under the local "muse" id. Modalities and custom caps still apply.
+    if (provider !== "muse") {
+      const limits = source.getLimits(catalogProvider, model);
+      if (limits) {
+        if (limits.contextWindow > 0) result.contextWindow = limits.contextWindow;
+        if (limits.maxOutput > 0) result.maxOutput = limits.maxOutput;
+      }
     }
   }
 
@@ -975,6 +1007,15 @@ export function getCapabilitiesForModel(provider, model, catalogProvider = provi
     const providerCaps = PROVIDER_CAPABILITIES[provider];
     if (providerCaps?.[model]) return { ...DEFAULT_CAPABILITIES, ...providerCaps[model] };
     if (providerCaps?.[baseModel]) return { ...DEFAULT_CAPABILITIES, ...providerCaps[baseModel] };
+  }
+
+  // Meta's own lineup resolves the CLI catalog limits for every reasoning id
+  // (listed in the static registry or discovered live). Other providers (e.g.
+  // OpenCode's muse-spark-*-free) keep their own pattern/catalog limits.
+  if (provider === "muse" && isMuseReasoningModel(baseModel)) {
+    // refine() applies catalog modalities and custom caps, but keeps the
+    // CLI-verified limits above authoritative over synced catalog limits.
+    return refine(MUSE_REASONING_CAPABILITIES, catalogProvider, model, provider);
   }
 
   // 2. Canonical exact, then catalog overlay so provider-scoped models.dev
