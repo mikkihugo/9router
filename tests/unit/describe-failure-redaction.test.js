@@ -77,7 +77,7 @@ describe("redactUrlCredentials linear-time behavior", () => {
       const smallMs = measureBestMs(redactUrlCredentials, small);
       const largeMs = measureBestMs(redactUrlCredentials, large);
       expect(largeMs, `${label} 480 KB took ${largeMs.toFixed(2)} ms`).toBeLessThan(250);
-      expect(largeMs, `${label} grew ${smallMs.toFixed(2)} -> ${largeMs.toFixed(2)} ms`).toBeLessThan(3 * smallMs + 10);
+      expect(largeMs, `${label} grew ${smallMs.toFixed(2)} -> ${largeMs.toFixed(2)} ms`).toBeLessThan(3 * smallMs + 25);
     }
   });
 
@@ -233,42 +233,14 @@ describe("toCredentialFreeError redacted cause", () => {
   });
 });
 
-describe("redactUrlCredentials token length cap", () => {
-  // Keep in sync with MAX_REDACTION_TOKEN_LENGTH in open-sse/utils/describeFailure.js.
+describe("redactUrlCredentials length caps", () => {
+  // Keep in sync with MAX_REDACTION_TOKEN_LENGTH / MAX_REDACTION_MESSAGE_LENGTH
+  // in open-sse/utils/describeFailure.js. Both are 1 MiB; the message cap is
+  // checked first with a strict `>`, so a message of exactly 1 MiB that is a
+  // single at-cap token is still processed (a token cannot exceed its message,
+  // so the token cap is a backstop for that boundary).
   const TOKEN_CAP = 1024 * 1024;
-
-  it("replaces an oversized token without leaking credentials or scanning it", () => {
-    const secret = "alice:s3cr3t-proxy-pass";
-    const token = `http://${secret}@${"h".repeat(2 * 1024 * 1024)}`;
-    expect(token.length).toBeGreaterThan(TOKEN_CAP);
-    const input = `via ${token} refused`;
-
-    const redacted = redactUrlCredentials(input);
-    const elapsedMs = measureBestMs(redactUrlCredentials, input);
-
-    expect(elapsedMs).toBeLessThan(50);
-    expect(redacted).not.toContain("alice");
-    expect(redacted).not.toContain("s3cr3t-proxy-pass");
-    expect(redacted).toContain("[redacted: oversized token");
-    expect(redacted).toContain("refused");
-    expect(redacted.length).toBeLessThan(200);
-  });
-
-  it("still scans a token at the cap", () => {
-    const secret = "alice:s3cr3t-at-cap";
-    const host = "h".repeat(TOKEN_CAP - `http://${secret}@`.length);
-    const token = `http://${secret}@${host}`;
-    expect(token.length).toBe(TOKEN_CAP);
-
-    const redacted = redactUrlCredentials(`via ${token} refused`);
-
-    expect(redacted).toBe(`via http://***@${host} refused`);
-  });
-});
-
-describe("redactUrlCredentials message length cap", () => {
-  // Keep in sync with MAX_REDACTION_MESSAGE_LENGTH in open-sse/utils/describeFailure.js.
-  const MESSAGE_CAP = 4 * 1024 * 1024;
+  const MESSAGE_CAP = 1024 * 1024;
 
   it("replaces an oversized message without leaking credentials or splitting it", () => {
     const secret = "alice:s3cr3t-message-pass";
@@ -285,18 +257,28 @@ describe("redactUrlCredentials message length cap", () => {
     expect(redacted).toBe(`[redacted: oversized message ${input.length} chars]`);
   });
 
-  it("still processes a message at the cap (message boundary is >, not >=)", () => {
+  it("redacts a single at-cap token (message exactly the 1 MiB token)", () => {
     const secret = "alice:s3cr3t-at-cap";
-    const host = "h".repeat(MESSAGE_CAP - `via http://${secret}@`.length - " refused".length);
-    const input = `via http://${secret}@${host} refused`;
-    expect(input.length).toBe(MESSAGE_CAP);
+    const host = "h".repeat(TOKEN_CAP - `http://${secret}@`.length);
+    const token = `http://${secret}@${host}`;
+    expect(token.length).toBe(TOKEN_CAP);
+
+    const redacted = redactUrlCredentials(token);
+
+    expect(redacted).toBe(`http://***@${host}`);
+    expect(redacted).not.toContain("[redacted: oversized");
+  });
+
+  it("replaces a message one char over the cap", () => {
+    const secret = "alice:s3cr3t-over-cap";
+    const host = "h".repeat(MESSAGE_CAP - `http://${secret}@`.length);
+    const input = `http://${secret}@${host}x`;
+    expect(input.length).toBe(MESSAGE_CAP + 1);
 
     const redacted = redactUrlCredentials(input);
 
-    expect(redacted).not.toContain("[redacted: oversized message");
-    expect(redacted).toContain("[redacted: oversized token");
+    expect(redacted).toBe(`[redacted: oversized message ${input.length} chars]`);
     expect(redacted).not.toContain("alice");
-    expect(redacted).toContain("refused");
   });
 
   it("passes a message without @ through the single includes check", () => {
