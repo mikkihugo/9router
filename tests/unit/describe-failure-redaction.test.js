@@ -265,3 +265,42 @@ describe("redactUrlCredentials token length cap", () => {
     expect(redacted).toBe(`via http://***@${host} refused`);
   });
 });
+
+describe("redactUrlCredentials message length cap", () => {
+  // Keep in sync with MAX_REDACTION_MESSAGE_LENGTH in open-sse/utils/describeFailure.js.
+  const MESSAGE_CAP = 4 * 1024 * 1024;
+
+  it("replaces an oversized message without leaking credentials or splitting it", () => {
+    const secret = "alice:s3cr3t-message-pass";
+    const chunk = `x:y@${secret} `;
+    const input = chunk.repeat(Math.ceil((10 * 1024 * 1024) / chunk.length));
+    expect(input.length).toBeGreaterThan(MESSAGE_CAP);
+
+    const redacted = redactUrlCredentials(input);
+    const elapsedMs = measureBestMs(redactUrlCredentials, input);
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(redacted).not.toContain("alice");
+    expect(redacted).not.toContain("s3cr3t-message-pass");
+    expect(redacted).toBe(`[redacted: oversized message ${input.length} chars]`);
+  });
+
+  it("still processes a message at the cap (message boundary is >, not >=)", () => {
+    const secret = "alice:s3cr3t-at-cap";
+    const host = "h".repeat(MESSAGE_CAP - `via http://${secret}@`.length - " refused".length);
+    const input = `via http://${secret}@${host} refused`;
+    expect(input.length).toBe(MESSAGE_CAP);
+
+    const redacted = redactUrlCredentials(input);
+
+    expect(redacted).not.toContain("[redacted: oversized message");
+    expect(redacted).toContain("[redacted: oversized token");
+    expect(redacted).not.toContain("alice");
+    expect(redacted).toContain("refused");
+  });
+
+  it("passes a message without @ through the single includes check", () => {
+    const input = "nothing-to-redact ".repeat(1000);
+    expect(redactUrlCredentials(input)).toBe(input);
+  });
+});
