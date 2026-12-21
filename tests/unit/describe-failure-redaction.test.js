@@ -61,20 +61,41 @@ describe("redactUrlCredentials linear-time behavior", () => {
 
   it("stays linear when many schemes without @ precede one distant @", { timeout: 120000 }, () => {
     const shapes = [
-      ["host:port", "http://h:80/"],
-      ["host", "http://h/"],
-      ["query", "http://?"],
-      ["multi-slash password", "http://u:a/b/c/"],
+      ["host:port", "http://h:80/", "@"],
+      ["host", "http://h/", "@"],
+      ["query", "http://?", "@"],
+      ["multi-slash password", "http://u:a/b/c/", "@"],
+      ["query after multi-slash", "http://u:a/b/", "?@"],
+      ["hash after multi-slash", "http://u:a/b/", "#@"],
+      ["query after password slash", "http://u:p/", "?@"],
     ];
-    for (const [label, chunk] of shapes) {
-      const small = `${chunk.repeat(Math.ceil((240 * 1024) / chunk.length))}@`;
-      const large = `${chunk.repeat(Math.ceil((480 * 1024) / chunk.length))}@`;
+    for (const [label, chunk, suffix] of shapes) {
+      const small = `${chunk.repeat(Math.ceil((240 * 1024) / chunk.length))}${suffix}`;
+      const large = `${chunk.repeat(Math.ceil((480 * 1024) / chunk.length))}${suffix}`;
       expect(small.length, label).toBeGreaterThanOrEqual(240 * 1024);
       expect(large.length, label).toBeGreaterThanOrEqual(480 * 1024);
       const smallMs = measureBestMs(redactUrlCredentials, small);
       const largeMs = measureBestMs(redactUrlCredentials, large);
       expect(largeMs, `${label} 480 KB took ${largeMs.toFixed(2)} ms`).toBeLessThan(250);
       expect(largeMs, `${label} grew ${smallMs.toFixed(2)} -> ${largeMs.toFixed(2)} ms`).toBeLessThan(3 * smallMs + 10);
+    }
+  });
+
+  it("stays linear across adversarial fragment combinations", { timeout: 120000 }, () => {
+    const combinations = [
+      ["http://", "u:", "a/", "b@", "?", "#", ":80/", "x.", "-", "@"],
+      ["http://", "u:", "a/", "a/", "a/", "@"],
+      ["u:", "a/", "b@", "?", "#", ":80/"],
+      ["http://", ":80/", "u:", "a/", "@"],
+      ["x.", "-", "@", "http://", "u:", "a/"],
+      ["http://", "u:", "a/", "b@", "@", "?", "#"],
+    ];
+    for (const [index, combination] of combinations.entries()) {
+      const chunk = combination.join("");
+      const input = chunk.repeat(Math.ceil((480 * 1024) / chunk.length));
+      expect(input.length, `combination ${index}`).toBeGreaterThanOrEqual(480 * 1024);
+      const elapsedMs = measureBestMs(redactUrlCredentials, input);
+      expect(elapsedMs, `combination ${index} took ${elapsedMs.toFixed(2)} ms`).toBeLessThan(250);
     }
   });
 

@@ -11,10 +11,14 @@ export function describeFailure(error) {
   return "request failed";
 }
 
-// Tokenise once on whitespace, then scan every token with indexOf/lastIndexOf and
-// single forward/backward passes only. Regexes such as `scheme://\S*@` or
-// `\b[a-z][a-z0-9+.-]*://` restart at every word boundary and rescan the token,
-// which is quadratic on repeated scheme-ish text ("a.".repeat(n) + "@").
+// Tokenise once on whitespace, then scan each token a constant number of times.
+// Regexes such as `scheme://\S*@` or `\b[a-z][a-z0-9+.-]*://` restart at every
+// word boundary and rescan the token, and a per-scheme forward scan to a
+// distant '@' is quadratic when many `scheme://` precede one far '@'. Instead,
+// one backward pass precomputes the next '@', the next authority terminator
+// ('?', '#', whitespace) and the next '/', and one forward pass precomputes the
+// previous '@'; every per-scheme decision is then O(1) lookups plus the bounded
+// first-segment check (up to the first '/').
 const WHITESPACE_SPLIT_PATTERN = /(\s+)/;
 const SCHEME_SEPARATOR = "://";
 const MAX_CAUSE_DEPTH = 5;
@@ -91,55 +95,38 @@ function endsWithPort(segment) {
 
 /**
  * Decide whether an @ after the scheme's authority start sits in the authority
- * userinfo rather than in the path, query or fragment. The scan is bounded by
- * the authority itself: it walks forward from `authorityStart` only until the
- * first `@`, `/`, `?`, `#` or whitespace, so a token with many `scheme://` and
- * one distant `@` stays O(token length). Passwords may hold raw `/` and `@`, so
- * a `/` is treated as part of the password only when the segment before it has a
- * colon that is not a port (`user:pass/...`); otherwise the authority ends
- * there. An `@` inside the password is included only while no `/`, `?` or `#`
- * separates it from the next `@`.
+ * userinfo rather than in the path, query or fragment. Uses the precomputed
+ * delimiter arrays, so no character is rescanned per scheme. Only the first '/'
+ * before the '@' decides: a segment with a non-port colon is a password slash
+ * (`u:a/b/c@h`), while a port or colon-less segment ends the authority. An '@'
+ * inside the password is included only while no '/', '?' or '#' separates it
+ * from the next '@'.
  *
- * Known ambiguities, accepted: an all-digit password before a raw `/`
+ * Known ambiguities, accepted: an all-digit password before a raw '/'
  * (`http://u:12345/@h`) is indistinguishable from `host:port/` and is left
  * visible; a raw `?` or `#` inside a password (`http://u:p?x@h`) is treated as
  * the query/fragment and left visible (RFC 3986 requires percent-encoding, and
  * the encoded form is redacted). The alternative would redact `host:port/`
  * paths that carry no credentials.
  */
-function findUrlUserinfoEnd(token, authorityStart) {
-  let index = authorityStart;
-  let seenSlash = false;
-  while (index < token.length) {
-    const code = token.charCodeAt(index);
-    if (code === 64) {
-      // '@': the userinfo terminator, unless a later '@' sits in the host tail
-      // (a password may hold '@').
-      let hostIndex = index + 1;
-      let terminator = index;
-      while (hostIndex < token.length) {
-        const hostCode = token.charCodeAt(hostIndex);
-        if (hostCode === 47 || hostCode === 63 || hostCode === 35 || isWhitespaceCode(hostCode)) break;
-        if (hostCode === 64) terminator = hostIndex;
-        hostIndex++;
-      }
-      return terminator;
-    }
-    if (code === 47) {
-      // Only the first '/' decides: a segment with a non-port colon is a
-      // password slash (`u:a/b/c@h`), while a port or colon-less segment ends
-      // the authority. Later slashes belong to the password, so keep scanning.
-      if (!seenSlash) {
-        const segment = token.slice(authorityStart, index);
-        if (endsWithPort(segment) || !segment.includes(":")) return -1;
-        seenSlash = true;
-      }
-    } else if (code === 63 || code === 35 || isWhitespaceCode(code)) {
-      return -1;
-    }
-    index++;
+function findUrlUserinfoEnd(token, authorityStart, nextAt, nextTerminator, nextSlash, previousAt) {
+  const at = nextAt[authorityStart];
+  if (at === -1) return -1;
+  const terminator = nextTerminator[authorityStart];
+  if (terminator !== -1 && terminator < at) return -1;
+  const slash = nextSlash[authorityStart];
+  if (slash !== -1 && slash < at) {
+    const segment = token.slice(authorityStart, slash);
+    if (endsWithPort(segment) || !segment.includes(":")) return -1;
   }
-  return -1;
+
+  const hostStart = at + 1;
+  const hostTerminator = nextTerminator[hostStart];
+  const hostSlash = nextSlash[hostStart];
+  let hostEnd = token.length;
+  if (hostTerminator !== -1 && hostTerminator < hostEnd) hostEnd = hostTerminator;
+  if (hostSlash !== -1 && hostSlash < hostEnd) hostEnd = hostSlash;
+  return previousAt[hostEnd];
 }
 
 /**
@@ -170,15 +157,34 @@ function findUsernameStart(token, colon) {
 function redactToken(token) {
   if (!token.includes("@")) return token;
 
+  const length = token.length;
+  const nextAt = new Int32Array(length + 1);
+  const nextTerminator = new Int32Array(length + 1);
+  const nextSlash = new Int32Array(length + 1);
+  const previousAt = new Int32Array(length + 1);
+  nextAt[length] = -1;
+  nextTerminator[length] = -1;
+  nextSlash[length] = -1;
+  for (let index = length - 1; index >= 0; index--) {
+    const code = token.charCodeAt(index);
+    nextAt[index] = code === 64 ? index : nextAt[index + 1];
+    nextTerminator[index] = code === 63 || code === 35 || isWhitespaceCode(code) ? index : nextTerminator[index + 1];
+    nextSlash[index] = code === 47 ? index : nextSlash[index + 1];
+  }
+  previousAt[0] = -1;
+  for (let index = 1; index <= length; index++) {
+    previousAt[index] = token.charCodeAt(index - 1) === 64 ? index - 1 : previousAt[index - 1];
+  }
+
   const targets = [];
   const coveredAts = new Set();
 
   // Every `scheme://` in the token, not just the first.
   let searchFrom = 0;
-  while (searchFrom + SCHEME_SEPARATOR.length <= token.length) {
+  while (searchFrom + SCHEME_SEPARATOR.length <= length) {
     const scheme = findScheme(token, searchFrom);
     if (!scheme) break;
-    const atIndex = findUrlUserinfoEnd(token, scheme.authorityStart);
+    const atIndex = findUrlUserinfoEnd(token, scheme.authorityStart, nextAt, nextTerminator, nextSlash, previousAt);
     if (atIndex > scheme.authorityStart) {
       targets.push({ start: scheme.authorityStart, end: atIndex });
       for (let index = scheme.authorityStart; index <= atIndex; index++) {
@@ -210,17 +216,12 @@ function redactToken(token) {
   // `proxy ***@h1:***@h2:3128` (no leak; the first port text is lost).
   let segmentStart = 0;
   let separatorCursor = 0;
-  while (segmentStart < token.length) {
+  while (segmentStart < length) {
     let segmentEnd = segmentStart;
-    while (segmentEnd < token.length && !isSegmentBoundary(token.charCodeAt(segmentEnd))) segmentEnd++;
+    while (segmentEnd < length && !isSegmentBoundary(token.charCodeAt(segmentEnd))) segmentEnd++;
     while (separatorCursor < separators.length && separators[separatorCursor] < segmentStart) separatorCursor++;
-    let atIndex = -1;
-    for (let index = segmentEnd - 1; index >= segmentStart; index--) {
-      if (token.charCodeAt(index) === 64) {
-        atIndex = index;
-        break;
-      }
-    }
+    let atIndex = previousAt[segmentEnd];
+    if (atIndex < segmentStart) atIndex = -1;
     if (atIndex > segmentStart && !coveredAts.has(atIndex)) {
       const separator = separators[separatorCursor];
       if (separator === undefined || separator >= atIndex) {
