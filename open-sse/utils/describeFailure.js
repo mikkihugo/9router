@@ -28,6 +28,13 @@ const MAX_CAUSE_DEPTH = 5;
 // from it, so a credential straddling the cap cannot survive as a prefix;
 // truncation would risk leaking `user:pass` when the '@' falls beyond the cut.
 const MAX_REDACTION_TOKEN_LENGTH = 1024 * 1024;
+// A whole message longer than this is replaced wholesale rather than split:
+// `x:y@z ` repeated to 100 MB makes the whitespace-split array alone ~2.5 GB.
+// 4 MiB is 4x the per-token cap, so a message built from several at-cap tokens
+// still redacts; real error messages are KBs, so this never triggers in normal
+// operation. Replace rather than truncate for the same straddling reason as the
+// token cap.
+const MAX_REDACTION_MESSAGE_LENGTH = 4 * 1024 * 1024;
 
 const FORBIDDEN_USERNAME_TABLE = new Uint8Array(128);
 for (const code of [9, 10, 11, 12, 13, 32, 34, 39, 40, 60, 61, 62, 44, 58, 47, 64]) {
@@ -262,10 +269,12 @@ function redactToken(token) {
  * Consumer: proxyFetch.js proxy warnings and strictProxy error wrapping.
  */
 export function redactUrlCredentials(message) {
-  return String(message ?? "")
-    .split(WHITESPACE_SPLIT_PATTERN)
-    .map(redactToken)
-    .join("");
+  const text = String(message ?? "");
+  if (text.length > MAX_REDACTION_MESSAGE_LENGTH) {
+    return `[redacted: oversized message ${text.length} chars]`;
+  }
+  if (!text.includes("@")) return text;
+  return text.split(WHITESPACE_SPLIT_PATTERN).map(redactToken).join("");
 }
 
 /**
