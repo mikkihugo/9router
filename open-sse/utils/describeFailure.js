@@ -30,11 +30,13 @@ const MAX_CAUSE_DEPTH = 5;
 const MAX_REDACTION_TOKEN_LENGTH = 1024 * 1024;
 // A whole message longer than this is replaced wholesale rather than split:
 // `x:y@z ` repeated to 100 MB makes the whitespace-split array alone ~2.5 GB.
-// 4 MiB is 4x the per-token cap, so a message built from several at-cap tokens
-// still redacts; real error messages are KBs, so this never triggers in normal
-// operation. Replace rather than truncate for the same straddling reason as the
+// 1 MiB matches the per-token cap: dense tiny tokens at 4 MiB cost 1.35 s /
+// 538 MB, at 1 MiB about 0.3 s / 135 MB. The message cap is checked first with a
+// strict `>`, so a message of exactly 1 MiB that is a single at-cap token is
+// still processed (the token cap is a backstop; a token cannot exceed its
+// message). Replace rather than truncate for the same straddling reason as the
 // token cap.
-const MAX_REDACTION_MESSAGE_LENGTH = 4 * 1024 * 1024;
+const MAX_REDACTION_MESSAGE_LENGTH = 1024 * 1024;
 
 const FORBIDDEN_USERNAME_TABLE = new Uint8Array(128);
 for (const code of [9, 10, 11, 12, 13, 32, 34, 39, 40, 60, 61, 62, 44, 58, 47, 64]) {
