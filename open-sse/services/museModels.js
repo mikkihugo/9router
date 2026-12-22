@@ -15,7 +15,7 @@
 
 import { createHash } from "node:crypto";
 import { deriveModelName } from "../providers/models/namePatterns.js";
-import { getCapabilitiesForModel } from "../providers/capabilities.js";
+import { getCapabilitiesForModel, isMuseReasoningModel } from "../providers/capabilities.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { describeFailure } from "../utils/describeFailure.js";
 
@@ -31,8 +31,6 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 export const FAILURE_COOLDOWN_MS = 60 * 1000;
 // One entry per credential; the cap keeps a busy gateway from growing the cache.
 export const MAX_CACHED_ACCOUNTS = 32;
-
-const MUSE_CHAT_MODEL_PATTERN = /^muse-(?:spark|ember|wonder)(?:$|[-_.\d])/i;
 
 const catalogCache = new Map();
 
@@ -71,7 +69,7 @@ export function parseMuseModels(data) {
   for (const item of entries) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const id = typeof item.id === "string" ? item.id.trim() : "";
-    if (!id || seen.has(id) || !MUSE_CHAT_MODEL_PATTERN.test(id)) continue;
+    if (!id || seen.has(id) || !isMuseReasoningModel(id)) continue;
     seen.add(id);
     models.push({ id, name: deriveModelName(id) });
   }

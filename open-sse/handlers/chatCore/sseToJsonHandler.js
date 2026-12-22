@@ -3,12 +3,14 @@ import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { createErrorResult } from "../../utils/error.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { ResponsesJsonIdleTimeoutError } from "../../utils/responsesJsonIdleTimeout.js";
+import { describeResponsesFailure } from "../../utils/describeFailure.js";
 import { FORMATS } from "../../translator/formats.js";
 import { openAICompletionToClaudeMessage } from "../../translator/concerns/claudeMessage.js";
 import { PROVIDERS } from "../../config/providers.js";
 import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
 import { extractReasoningText } from "../../translator/concerns/reasoning.js";
+import { fromResponsesTerminalStatus } from "../../translator/concerns/finishReason.js";
 
 // Responses-API providers (e.g. codex) may emit SSE without content-type + use Responses output shape
 const isResponsesProvider = (p) => PROVIDERS[p]?.format === FORMATS.OPENAI_RESPONSES;
@@ -183,6 +185,24 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
   return result;
 }
 
+const EMBEDDED_AUTH_STATUSES = new Set([401, 403]);
+
+// An SSE body already arrived over an authenticated HTTP 200 transport: an
+// embedded 401/403 comes from an inner upstream/tool, not this account's auth.
+// Clamp it to 502 so markAccountUnavailable does not apply the 2-minute auth
+// lock to a healthy account. Deliberate quota/billing envelopes (e.g. Qoder's
+// 403 quota_error) keep their status and 120s lock; 429 stays intact for
+// rate-limit backoff. True transport-level 401/403s fail before the SSE path.
+export function normalizeEmbeddedUpstreamStatus(rawStatus, errorType) {
+  const status = Number(rawStatus);
+  if (!Number.isInteger(status) || status < 400 || status > 599) {
+    return HTTP_STATUS.BAD_GATEWAY;
+  }
+  if (errorType === "quota_error" && status !== 401) return status;
+  if (EMBEDDED_AUTH_STATUSES.has(status)) return HTTP_STATUS.BAD_GATEWAY;
+  return status;
+}
+
 /**
  * Handle case: provider forced streaming but client wants JSON.
  * Supports both Codex/Responses API SSE and standard Chat Completions SSE.
@@ -212,6 +232,12 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
   if (isCodexResponsesApi) {
     try {
       const jsonResponse = await convertResponsesStreamToJson(providerResponse.body);
+      if (jsonResponse.status === "failed") {
+        const status = normalizeEmbeddedUpstreamStatus(jsonResponse.error?.status, jsonResponse.error?.type);
+        const message = describeResponsesFailure(jsonResponse.error);
+        appendLog({ status: `FAILED ${status}` });
+        return createErrorResult(status, message);
+      }
       if (onRequestSuccess) await onRequestSuccess();
 
       const usage = jsonResponse.usage || {};
@@ -257,14 +283,18 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
         : {};
       let finalResp;
 
-      // Extract tool calls from Responses API output (function_call items)
-      const funcCallItems = (jsonResponse.output || []).filter(item => item.type === "function_call");
-      const toolCalls = funcCallItems.map((item, idx) => ({
+      // Extract tool calls from Responses API output (function_call and custom_tool_call items).
+      // Custom tools carry raw text in `input`; wrap it in the { input } schema used
+      // by the Chat -> Responses request translator (extractCustomToolInput reverses it).
+      const toolCallItems = (jsonResponse.output || []).filter(item => item.type === RESPONSES_ITEM.FUNCTION_CALL || item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL);
+      const toolCalls = toolCallItems.map((item, idx) => ({
         id: item.call_id || `call_${item.name}_${Date.now()}_${idx}`,
         type: "function",
         function: {
           name: item.name,
-          arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {})
+          arguments: item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL
+            ? JSON.stringify({ input: typeof item.input === "string" ? item.input : (item.input == null ? "" : JSON.stringify(item.input)) })
+            : (typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}))
         }
       }));
       const hasToolCalls = toolCalls.length > 0;
@@ -281,8 +311,11 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
       } else {
         const message = { role: "assistant", content: textContent || (hasToolCalls ? null : "") };
         if (hasToolCalls) message.tool_calls = toolCalls;
-        const responseDone = jsonResponse.status === "completed" || jsonResponse.status === "done";
-        const finishReason = hasToolCalls ? "tool_calls" : (responseDone ? "stop" : (jsonResponse.status || "stop"));
+        const finishReason = fromResponsesTerminalStatus({
+          status: jsonResponse.status,
+          incompleteReason: jsonResponse.incomplete_details?.reason,
+          hasToolCalls,
+        });
         finalResp = {
           id: jsonResponse.id || `chatcmpl-${Date.now()}`,
           object: "chat.completion",
@@ -314,14 +347,9 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
     const parsed = parseSSEToOpenAIResponse(sseText, model);
     if (!parsed) return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Invalid SSE response for non-streaming request");
     if (parsed.error) {
-      // Structured error chunks may carry the real upstream status (e.g. the
-      // Qoder executor emits status 403 for billing envelopes). Preserve it so
-      // the account loop locks/falls back on the right status instead of a
-      // generic 502. Anything outside 400-599 still maps to 502.
-      const upstreamStatus = Number(parsed.error.status);
-      const status = Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599
-        ? upstreamStatus
-        : HTTP_STATUS.BAD_GATEWAY;
+      // Preserve structured upstream statuses (e.g. 429 for rate-limit backoff),
+      // but clamp embedded 401/403 to 502: HTTP 200 already proved transport auth.
+      const status = normalizeEmbeddedUpstreamStatus(parsed.error.status, parsed.error.type);
       return createErrorResult(
         status,
         parsed.error.message || "Upstream SSE stream failed"

@@ -279,7 +279,10 @@ export function createSSEStream(options = {}) {
 
               const extracted = extractUsage(parsed);
               if (extracted) {
-                usage = mergeUsage(usage, extracted);
+                // A real usage chunk that arrives after a finish-chunk estimate
+                // wins: max-merging would keep the guessed, larger
+                // prompt_tokens and the estimated flag.
+                usage = usage?.estimated ? extracted : mergeUsage(usage, extracted);
               }
 
               if (parsed?.type === CLAUDE_MESSAGE_STOP) onTerminal?.();
@@ -290,7 +293,8 @@ export function createSSEStream(options = {}) {
                 const estimated = estimateUsage(body, totalContentLength, FORMATS.OPENAI);
                 parsed.usage = filterUsageForFormat(estimated, FORMATS.OPENAI);
                 output = `data: ${JSON.stringify(parsed)}\n`;
-                usage = estimated;
+                // Never let the estimate replace usage the provider already reported.
+                if (!hasValidUsage(usage)) usage = estimated;
                 injectedUsage = true;
               } else if (isFinishChunk && usage) {
                 const buffered = addBufferToUsage(usage);
@@ -413,7 +417,12 @@ export function createSSEStream(options = {}) {
 
         // Extract usage
         const extracted = extractUsage(parsed);
-        if (extracted) state.usage = mergeUsage(state.usage, extracted); // Keep original usage for logging
+        if (extracted) {
+          // A real usage chunk that arrives after a finish-chunk estimate wins:
+          // max-merging would keep the guessed, larger prompt_tokens and the
+          // estimated flag.
+          state.usage = state.usage?.estimated ? extracted : mergeUsage(state.usage, extracted);
+        }
 
         // Responses same-format passthrough: re-emit with original event framing
         if (keepsOpenAIResponsesFormat && openAIResponsesEventName) {
@@ -453,7 +462,8 @@ export function createSSEStream(options = {}) {
             if (state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && totalContentLength > 0) {
               const estimated = estimateUsage(body, totalContentLength, sourceFormat);
               item.usage = filterUsageForFormat(estimated, sourceFormat); // Filter + already has buffer
-              state.usage = estimated;
+              // Never let the estimate replace usage the provider already reported.
+              if (!hasValidUsage(state.usage)) state.usage = estimated;
             } else if (state.finishReason && isFinishChunk && state.usage) {
               // Add buffer and filter usage for client (but keep original in state.usage for logging)
               const buffered = addBufferToUsage(state.usage);

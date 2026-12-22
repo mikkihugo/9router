@@ -76,6 +76,12 @@ export default {
     { id: "muse-spark-1.2-contributor", name: "Muse Spark 1.2 Contributor", targetFormat: "openai-responses", supportedFormats: ["openai-responses"] },
   ],
   passthroughModels: true,
+  features: {
+    // OAuth subscription accounts and keyless `muse-cli` connections read the
+    // signed-in local CLI allowance via `muse usage --json` (services/usage/muse.js).
+    usage: true,
+    usageApikey: true,
+  },
   oauth: {
     clientId: "1031625952748946",
     deviceCodeUrl: "https://auth.meta.com/oidc/device/authorization/",

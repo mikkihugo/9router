@@ -65,6 +65,10 @@ export const ERROR_RULES = [
   // NVIDIA NIM returns 400 with "degraded" when specific model cluster is unhealthy.
   // Lock only the degraded model (modelScoped: true) without locking the API key.
   { provider: "nvidia", text: "degraded", cooldownMs: 15 * 60 * 1000, modelScoped: true },
+  // Claude subscription: Anthropic answers HTTP 400 invalid_request_error when a
+  // request is billed to an exhausted extra-usage balance. It is a quota, not a
+  // malformed request, so back the account off instead of failing every retry.
+  { provider: "claude", text: "out of extra usage", backoff: true },
   // MiniMax plan quota is shared by every model of the key (and by the MiniMax
   // sign-in on the same subscription). Locking only the failing model sent every
   // other model to the exhausted account first, one failed call per model per

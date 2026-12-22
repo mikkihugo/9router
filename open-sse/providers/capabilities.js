@@ -257,6 +257,28 @@ const CODEX_EXTENDED_CAPS = { ...CODEX_GPT_56_DEFAULT_CAPS, contextWindow: 87200
 // the generic pattern rather than merging with it.
 const DEVIN_CLI_GPT_CAPS = { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 200000, maxOutput: 128000 };
 
+// Muse Code subscription / Meta Model API reasoning lineup (Spark, Ember,
+// Wonder, plain and -contributor): the Muse Code CLI catalog lists every one
+// of them at 1007997 context / 128000 output. muse-spark-1.1 is absent from
+// the CLI catalog but carries the same limits on Meta's pay-as-you-go pricing
+// page. Meta's HTTP /v1/models returns ids only, so these constants are the
+// single fallback source when the live listing (or SDK model/list) has none.
+export const MUSE_CONTEXT_WINDOW = 1007997;
+export const MUSE_MAX_OUTPUT = 128000;
+const MUSE_REASONING_CAPABILITIES = {
+  vision: true,
+  reasoning: true,
+  thinkingFormat: "openai",
+  contextWindow: MUSE_CONTEXT_WINDOW,
+  maxOutput: MUSE_MAX_OUTPUT,
+};
+
+export function isMuseReasoningModel(modelId) {
+  if (typeof modelId !== "string") return false;
+  const base = modelId.includes("/") ? modelId.split("/").pop() : modelId;
+  return /^muse-(?:spark|ember|wonder)(?:$|[-_.\d])/i.test(base);
+}
+
 /**
  * Provider-specific capability overrides. Keyed by provider alias/id.
  */
@@ -500,6 +522,13 @@ export const PROVIDER_CAPABILITIES = {
     "poolside/laguna-s-2.1:free":       { tools: true, reasoning: true, thinkingFormat: "nous", contextWindow: 262144, maxOutput: 131072 },
     "poolside/laguna-xs-2.1:free":      { tools: true, reasoning: true, thinkingFormat: "nous", contextWindow: 262144, maxOutput: 32768 },
     "stealth/missingno":                { tools: true, reasoning: true, thinkingFormat: "nous", contextWindow: 262144, maxOutput: 131072 },
+  },
+  // LongCat API Platform (https://longcat.ai/platform/docs/api/model-params).
+  // Chat Completions toggles thinking via thinking:{type:"enabled"|"disabled"}
+  // ("deepseek" shape; reasoning_effort is stripped in paramSupport.js).
+  "longcat": {
+    "LongCat-2.5":               { vision: true, videoInput: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1048576, maxOutput: 262144 },
+    "LongCat-2.6-Flash-Preview": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 1048576, maxOutput: 262144 },
   },
 };
 
@@ -750,7 +779,7 @@ export const PATTERN_CAPABILITIES = [
   { pattern: "*laguna*",        caps: { reasoning: true, thinkingFormat: "openai", contextWindow: 200000, maxOutput: 32000 } },
 
 
-  // ── OpenCode Free Muse Spark (multimodal text+image; OpenAI Responses reasoning supports up to xhigh) ─
+  // ── OpenCode / reseller Muse Spark (multimodal text+image; the "muse" provider itself resolves above) ─
   { pattern: "*muse*spark*",    caps: { vision: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 131072 } },
   // ── Others ───────────────────────────────────────────────────────
   { pattern: "*hunyuan*",       caps: { reasoning: true, thinkingFormat: "hunyuan", contextWindow: 262144, maxOutput: 262144 } },
@@ -889,10 +918,15 @@ function refine(base, catalogProvider, model, provider) {
       }
     }
 
-    const limits = source.getLimits(catalogProvider, model);
-    if (limits) {
-      if (limits.contextWindow > 0) result.contextWindow = limits.contextWindow;
-      if (limits.maxOutput > 0) result.maxOutput = limits.maxOutput;
+    // The CLI-verified Muse table stays authoritative for limits even if a
+    // future muse -> meta PROVIDER_ALIASES entry files models.dev's differing
+    // numbers under the local "muse" id. Modalities and custom caps still apply.
+    if (provider !== "muse") {
+      const limits = source.getLimits(catalogProvider, model);
+      if (limits) {
+        if (limits.contextWindow > 0) result.contextWindow = limits.contextWindow;
+        if (limits.maxOutput > 0) result.maxOutput = limits.maxOutput;
+      }
     }
   }
 
@@ -980,6 +1014,15 @@ export function getCapabilitiesForModel(provider, model, catalogProvider = provi
     const providerCaps = PROVIDER_CAPABILITIES[provider];
     if (providerCaps?.[model]) return { ...DEFAULT_CAPABILITIES, ...providerCaps[model] };
     if (providerCaps?.[baseModel]) return { ...DEFAULT_CAPABILITIES, ...providerCaps[baseModel] };
+  }
+
+  // Meta's own lineup resolves the CLI catalog limits for every reasoning id
+  // (listed in the static registry or discovered live). Other providers (e.g.
+  // OpenCode's muse-spark-*-free) keep their own pattern/catalog limits.
+  if (provider === "muse" && isMuseReasoningModel(baseModel)) {
+    // refine() applies catalog modalities and custom caps, but keeps the
+    // CLI-verified limits above authoritative over synced catalog limits.
+    return refine(MUSE_REASONING_CAPABILITIES, catalogProvider, model, provider);
   }
 
   // 2. Canonical exact, then catalog overlay so provider-scoped models.dev

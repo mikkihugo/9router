@@ -120,9 +120,16 @@ describe("Muse Responses thinking wire shape", () => {
     expect(body.reasoning_effort).toBeUndefined();
   });
 
-  it("clamps max to xhigh for the Responses wire", () => {
+  it("passes max through for muse-spark-1.3 on the Responses wire", () => {
     const body = { input: [] };
     applyThinking(FORMATS.OPENAI_RESPONSES, "muse-spark-1.3", body, "muse", { mode: "level", level: "max" });
+    expect(body.reasoning).toEqual({ effort: "max", summary: "auto" });
+    expect(body.reasoning_effort).toBeUndefined();
+  });
+
+  it("clamps max to xhigh for muse-spark-1.2 on the Responses wire", () => {
+    const body = { input: [] };
+    applyThinking(FORMATS.OPENAI_RESPONSES, "muse-spark-1.2", body, "muse", { mode: "level", level: "max" });
     expect(body.reasoning).toEqual({ effort: "xhigh", summary: "auto" });
     expect(body.reasoning_effort).toBeUndefined();
   });
@@ -132,6 +139,24 @@ describe("Muse Responses thinking wire shape", () => {
     applyThinking(FORMATS.OPENAI, "muse-spark-1.3", body, "muse", { mode: "level", level: "high" });
     expect(body.reasoning_effort).toBe("high");
     expect(body.reasoning).toBeUndefined();
+  });
+
+  it("test_apply_thinking_when_chat_wire_none_for_muse_omits_reasoning_effort", () => {
+    // Meta rejects reasoning_effort:"none" with HTTP 400 on Chat Completions for
+    // Wonder, Spark and Ember (dev.meta.ai/docs/reasoning); omitting the field
+    // runs at the model's default effort instead.
+    const sparkBody = { messages: [{ role: "user", content: "hi" }], reasoning_effort: "none" };
+    applyThinking(FORMATS.OPENAI, "muse-spark-1.3", sparkBody, "muse");
+    expect(sparkBody.reasoning_effort).toBeUndefined();
+    expect(sparkBody.reasoning).toBeUndefined();
+
+    const wonderBody = { messages: [{ role: "user", content: "hi" }] };
+    applyThinking(FORMATS.OPENAI, "muse-wonder-1.0-contributor", wonderBody, "muse", { mode: "none" });
+    expect(wonderBody.reasoning_effort).toBeUndefined();
+
+    const openAiBody = { messages: [{ role: "user", content: "hi" }] };
+    applyThinking(FORMATS.OPENAI, "gpt-5.2", openAiBody, "openai", { mode: "none" });
+    expect(openAiBody.reasoning_effort).toBe("none");
   });
 });
 

@@ -3,6 +3,11 @@
 // routing, translation and stream pipeline with only `@muse-code/sdk` mocked —
 // no `muse` process, no network, no subscription tokens spent.
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { spawnMock, listModelsMock, closeMock, getProviderConnectionsMock } = vi.hoisted(() => ({
@@ -46,7 +51,15 @@ vi.mock("@/lib/localDb", () => ({
 
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const { resolveTransport } = await import("../../open-sse/services/provider.js");
-const { resetMuseCliHostForTests, buildMuseCliChildEnv } = await import("../../open-sse/services/museCliHost.js");
+const {
+  resetMuseCliHostForTests,
+  buildMuseCliChildEnv,
+  ensureMuseCliHost,
+  prepareMuseCliHostDirs,
+  assertMuseCliDirPlacement,
+  sweepStaleMuseWorkspaces,
+} = await import("../../open-sse/services/museCliHost.js");
+const { getWritableDataDir } = await import("../../open-sse/utils/writableDataDir.js");
 const { resolveMuseCliModels, clearMuseCliModelCache } = await import("../../open-sse/services/museCliModels.js");
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 const { MUSE_CLI_CONFIG } = await import("../../open-sse/config/runtimeConfig.js");
@@ -328,6 +341,12 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(live.models).toEqual([{
       id: "muse-spark-1.3",
       name: "Muse Spark 1.3",
+      capabilities: expect.objectContaining({
+        reasoning: true,
+        thinkingFormat: "openai",
+        contextWindow: 1000000,
+        maxOutput: 128000,
+      }),
       contextLength: 1000000,
       maxOutputTokens: 128000,
       thinking_levels: ["low", "high", "max"],
@@ -368,6 +387,8 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
 
   it("probes models with every restrictive flag, an empty non-CWD workspace, and the shared turn host", async () => {
     const gatewayCwd = process.cwd();
+    const previousTmpdir = process.env.TMPDIR;
+    process.env.TMPDIR = path.join(os.tmpdir(), "parent-tmp-should-be-overridden");
     const { sendUserTurn } = mockSdkSession({
       turn: makeTurn({ deltas: [{ itemId: "i", delta: "ok" }] }),
       models: [{ modelId: "muse-spark-1.3", displayLabel: "Muse Spark 1.3" }],
@@ -402,6 +423,258 @@ describe("muse-cli text-only execution (mocked SDK)", () => {
     expect(typeof spawnOpts.cwd).toBe("string");
     expect(spawnOpts.cwd).not.toBe(gatewayCwd);
     expect(fs.readdirSync(spawnOpts.cwd)).toEqual([]);
+    // Live host invariant (1.5.1): child TMPDIR is the exact dedicated sibling
+    // <writableDataDir>/muse-cli/tmp, overriding any parent TMPDIR.
+    const expectedTmp = path.join(getWritableDataDir(), "muse-cli", "tmp");
+    expect(spawnOpts.env.TMPDIR).toBe(expectedTmp);
+    expect(path.dirname(spawnOpts.env.TMPDIR)).toBe(path.dirname(spawnOpts.cwd));
+    expect(spawnOpts.env.TMPDIR).not.toBe(process.env.TMPDIR);
+    expect(spawnOpts.env.TMPDIR.startsWith(spawnOpts.cwd + path.sep)).toBe(false);
+    expect(spawnOpts.cwd.startsWith(spawnOpts.env.TMPDIR + path.sep)).toBe(false);
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
+  });
+
+  it("prepares workspace and sibling TMPDIR with disjoint roots and rejects overlapping TMPDIRs", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-layout-test-"));
+    try {
+      const { workspaceDir, tmpDir } = prepareMuseCliHostDirs(base);
+      expect(workspaceDir.startsWith(base + path.sep)).toBe(true);
+      expect(tmpDir.startsWith(base + path.sep)).toBe(true);
+      expect(tmpDir).not.toBe(os.tmpdir());
+      expect(fs.readdirSync(workspaceDir)).toEqual([]);
+      expect(fs.statSync(tmpDir).isDirectory()).toBe(true);
+      expect(() => assertMuseCliDirPlacement(workspaceDir, tmpDir)).not.toThrow();
+
+      // Live failure on 1.5.1: TMPDIR === /tmp (ancestor of workspace) or
+      // TMPDIR inside the workspace is refused by the host at startup.
+      expect(() => assertMuseCliDirPlacement(workspaceDir, path.dirname(workspaceDir))).toThrow(/outside/i);
+      expect(() => assertMuseCliDirPlacement(workspaceDir, os.tmpdir())).toThrow(/outside/i);
+      expect(() => assertMuseCliDirPlacement(workspaceDir, path.join(workspaceDir, "tmp"))).toThrow(/outside/i);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("compares realpaths to reject a symlinked TMPDIR inside the workspace before creating a workspace", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-symlink-test-"));
+    try {
+      const hostRoot = path.join(base, "muse-cli");
+      fs.mkdirSync(hostRoot, { recursive: true });
+      const ws = fs.mkdtempSync(path.join(hostRoot, "workspace-"));
+      const symlinkTmp = path.join(hostRoot, "tmp");
+      fs.symlinkSync(ws, symlinkTmp, "dir");
+
+      expect(() => assertMuseCliDirPlacement(ws, symlinkTmp)).toThrow(/outside/i);
+      expect(() => prepareMuseCliHostDirs(base)).toThrow(/outside|symlink/i);
+      // Assertion ran before mkdtemp: the only workspace-* left is the fixture.
+      expect(fs.readdirSync(hostRoot).filter((n) => n.startsWith("workspace-"))).toEqual([path.basename(ws)]);
+
+      // A symlinked DATA dir itself is fine: realpaths resolve to disjoint siblings.
+      const realBase = path.join(base, "real-data");
+      const linkBase = path.join(base, "link-data");
+      fs.mkdirSync(realBase);
+      fs.symlinkSync(realBase, linkBase, "dir");
+      const ok = prepareMuseCliHostDirs(linkBase);
+      expect(fs.realpathSync(ok.tmpDir)).toBe(path.join(fs.realpathSync(realBase), "muse-cli", "tmp"));
+      expect(fs.realpathSync(ok.workspaceDir).startsWith(fs.realpathSync(realBase) + path.sep)).toBe(true);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("tightens a pre-existing tmp directory to 0700", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-chmod-test-"));
+    try {
+      const tmpDir = path.join(base, "muse-cli", "tmp");
+      fs.mkdirSync(tmpDir, { recursive: true });
+      fs.chmodSync(tmpDir, 0o755);
+      prepareMuseCliHostDirs(base);
+      expect(fs.statSync(tmpDir).mode & 0o777).toBe(0o700);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("sweeps dead/reused/ownerless-old workspaces while keeping a live process's workspace and young ownerless dirs", async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-sweep-test-"));
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+    try {
+      await new Promise((resolve, reject) => {
+        sleeper.once("spawn", resolve);
+        sleeper.once("error", reject);
+      });
+      const exited = spawn(process.execPath, ["-e", "0"], { stdio: "ignore" });
+      const deadPid = await new Promise((resolve) => exited.once("exit", () => resolve(exited.pid)));
+
+      const hostRoot = path.join(base, "muse-cli");
+      fs.mkdirSync(hostRoot, { recursive: true });
+      const hourAgo = new Date(Date.now() - 3600_000);
+      const dayAgo = new Date(Date.now() - 25 * 3600_000);
+
+      const writeOwner = (name, owner, mtime = new Date()) => {
+        const dir = path.join(hostRoot, name);
+        fs.mkdirSync(dir);
+        if (owner) fs.writeFileSync(`${dir}.owner.json`, JSON.stringify(owner));
+        fs.utimesSync(dir, mtime, mtime);
+        return dir;
+      };
+
+      const readStartTicks = (pid) => {
+        const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+        return Number(stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/)[19]);
+      };
+
+      const live = writeOwner("workspace-live", { pid: sleeper.pid, startTicks: readStartTicks(sleeper.pid), hostname: os.hostname() }, hourAgo);
+      // Wall clock jumped back to 2020 (NTP/HZ skew), but raw start ticks match:
+      // tick-to-tick comparison must KEEP this live workspace.
+      const clockSkewed = writeOwner("workspace-skewed", { pid: process.pid, startTicks: readStartTicks(process.pid), startedAtMs: 1_600_000_000_000, hostname: os.hostname() }, hourAgo);
+      const unknownTicks = writeOwner("workspace-unknown-ticks", { pid: process.pid, hostname: os.hostname() }, hourAgo);
+      // Explicit JSON null must NOT coerce to tick 0 (Number(null) === 0).
+      const nullTicks = writeOwner("workspace-null-ticks", { pid: process.pid, startTicks: null, hostname: os.hostname() }, hourAgo);
+      const dead = writeOwner("workspace-dead", { pid: deadPid, startTicks: 1, hostname: os.hostname() }, hourAgo);
+      const reused = writeOwner("workspace-reused", { pid: process.pid, startTicks: readStartTicks(process.pid) + 100_000, hostname: os.hostname() }, hourAgo);
+      const youngOwnerless = writeOwner("workspace-young", null);
+      const oldOwnerless = writeOwner("workspace-old", null, dayAgo);
+      const orphanSidecar = path.join(hostRoot, "workspace-orphan.owner.json");
+      fs.writeFileSync(orphanSidecar, JSON.stringify({ pid: deadPid, startTicks: 1, hostname: os.hostname() }));
+      const symlinkSidecar = path.join(hostRoot, "workspace-sym.owner.json");
+      const oldTempSidecar = path.join(hostRoot, "workspace-old.owner.json.4242.111.tmp");
+      const youngTempSidecar = path.join(hostRoot, "workspace-young.owner.json.4242.222.tmp");
+      const symlinkTempSidecar = path.join(hostRoot, "workspace-sym.owner.json.4242.333.tmp");
+      fs.writeFileSync(oldTempSidecar, "{}");
+      fs.writeFileSync(youngTempSidecar, "{}");
+      fs.utimesSync(oldTempSidecar, dayAgo, dayAgo);
+      const other = path.join(hostRoot, "other-dir");
+      fs.mkdirSync(other);
+      const file = path.join(hostRoot, "workspace-notes.txt");
+      fs.writeFileSync(file, "keep");
+      fs.symlinkSync(file, symlinkSidecar);
+      fs.symlinkSync(file, symlinkTempSidecar);
+
+      sweepStaleMuseWorkspaces(hostRoot);
+
+      expect(fs.existsSync(live)).toBe(true);
+      expect(fs.existsSync(`${live}.owner.json`)).toBe(true);
+      expect(fs.existsSync(clockSkewed)).toBe(true);
+      expect(fs.existsSync(unknownTicks)).toBe(true);
+      expect(fs.existsSync(nullTicks)).toBe(true);
+      expect(fs.existsSync(oldTempSidecar)).toBe(false);
+      expect(fs.existsSync(youngTempSidecar)).toBe(true);
+      expect(fs.existsSync(symlinkTempSidecar)).toBe(true);
+      expect(fs.existsSync(dead)).toBe(false);
+      expect(fs.existsSync(`${dead}.owner.json`)).toBe(false);
+      expect(fs.existsSync(reused)).toBe(false);
+      expect(fs.existsSync(youngOwnerless)).toBe(true);
+      expect(fs.existsSync(oldOwnerless)).toBe(false);
+      expect(fs.existsSync(orphanSidecar)).toBe(false);
+      expect(fs.existsSync(symlinkSidecar)).toBe(true);
+      expect(fs.existsSync(other)).toBe(true);
+      expect(fs.existsSync(file)).toBe(true);
+    } finally {
+      sleeper.kill("SIGTERM");
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a symlinked TMPDIR via lstat before chmodding its target", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-lstat-test-"));
+    try {
+      const hostRoot = path.join(base, "muse-cli");
+      const victim = path.join(base, "victim");
+      fs.mkdirSync(hostRoot, { recursive: true });
+      fs.mkdirSync(victim);
+      fs.chmodSync(victim, 0o755);
+      fs.symlinkSync(victim, path.join(hostRoot, "tmp"), "dir");
+
+      expect(() => prepareMuseCliHostDirs(base)).toThrow(/outside|symlink/i);
+      expect(fs.statSync(victim).mode & 0o777).toBe(0o755);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the ownership sidecar atomically with 0600 permissions and no leftover temp files", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "muse-cli-owner-test-"));
+    try {
+      const { hostRoot, workspaceDir } = prepareMuseCliHostDirs(base);
+      const sidecar = `${workspaceDir}.owner.json`;
+      const owner = JSON.parse(fs.readFileSync(sidecar, "utf8"));
+      expect(owner.pid).toBe(process.pid);
+      expect(Number.isFinite(owner.startTicks)).toBe(true);
+      expect(owner.hostname).toBe(os.hostname());
+      expect(fs.statSync(sidecar).mode & 0o777).toBe(0o600);
+      expect(fs.readdirSync(hostRoot).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("invokes closeMuseCliHost from custom-server's shutdown handler even when backgroundTokenRefresh never loaded", async () => {
+    const require = createRequire(import.meta.url);
+    const customServerPath = path.join(fileURLToPath(new URL("../..", import.meta.url)), "custom-server.js");
+    delete require.cache[customServerPath];
+    const http = require("node:http");
+    const origCreateServer = http.createServer;
+    // Prevent custom-server from patching http.createServer for other tests.
+    http.createServer = (...args) => origCreateServer(...args);
+    try {
+      const { createShutdownHandler } = require(customServerPath);
+      const stopBackgroundRefresh = vi.fn();
+      const closeMuseHost = vi.fn(async () => {});
+      // backgroundTokenRefresh failed to import → no stopBackgroundRefresh set.
+      const stop = createShutdownHandler({
+        getStopBackgroundRefresh: () => null,
+        closeMuseHost,
+      });
+      await stop();
+      expect(stopBackgroundRefresh).not.toHaveBeenCalled();
+      expect(closeMuseHost).toHaveBeenCalledTimes(1);
+
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const failingStop = createShutdownHandler({
+          getStopBackgroundRefresh: () => () => {
+            throw Object.assign(new Error("db close failed via http://alice:s3cr3t@db.internal"), { code: "ECONNREFUSED" });
+          },
+          closeMuseHost: async () => { throw new Error("host close leaked http://bob:topsecret@proxy.internal"); },
+        });
+        await expect(failingStop()).resolves.toBeUndefined();
+        const logged = warn.mock.calls.map((args) => args.join(" ")).join("\n");
+        expect(warn).toHaveBeenCalledTimes(2);
+        expect(logged).toContain("[Shutdown]");
+        expect(logged).toContain("ECONNREFUSED");
+        expect(logged).not.toContain("s3cr3t");
+        expect(logged).not.toContain("topsecret");
+        expect(logged).not.toContain("db.internal");
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      http.createServer = origCreateServer;
+      delete require.cache[customServerPath];
+    }
+  });
+
+  it("exposes readUsage() on the shared host without sending a model turn", async () => {
+    const readUsage = vi.fn(async () => ({
+      usage: { windows: [{ name: "weekly", remainingPercent: 80 }] },
+    }));
+    const { sendUserTurn } = mockSdkSession();
+    spawnMock.mockResolvedValueOnce({
+      startSession: vi.fn(async () => ({ sessionId: "s1", sendUserTurn })),
+      listModels: listModelsMock,
+      readUsage,
+      close: closeMock,
+    });
+
+    const host = await ensureMuseCliHost();
+    const result = await host.readUsage();
+
+    expect(result.usage.windows[0].remainingPercent).toBe(80);
+    expect(readUsage).toHaveBeenCalledTimes(1);
+    expect(sendUserTurn).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(1);
   });
 
   it("bounds a wedged model/list call by catalogTimeoutMs, closes the host, and falls back to static models", async () => {

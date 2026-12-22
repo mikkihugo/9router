@@ -78,9 +78,48 @@ No impersonation, captured client payloads, or tool renaming is used.
 - **Host:** one `muse serve` process per 9router Node process (`open-sse/services/museCliHost.js`),
   spawned lazily and shared by both turns and `model/list` probes (Validate/Test and model
   listing reuse the running host rather than spawning a second ~515 MB CLI process).
-- **Workspace:** a dedicated empty directory created with `fs.mkdtempSync(os.tmpdir() +
-  "/9router-muse-workspace-")` — never a repository, and never the gateway's `process.cwd()` —
-  removed when the host exits.
+- **Workspace & child `TMPDIR`:** placed as disjoint siblings under
+  `<DATA_DIR|~/.9router>/muse-cli/` (via `open-sse/utils/writableDataDir.js`):
+  `workspace-*` (empty, non-repo, removed on host exit) and `tmp/` (`0700`, kept for
+  reuse). `MuseClient.spawn` overrides the child's `TMPDIR`/`TEMP`/`TMP` to that
+  sibling `tmp/` directory (`chmod 0700` is also applied to a pre-existing `tmp/`).
+  Muse Code 1.5.1 refuses to start when `TMPDIR`'s process-lifetime tool-output
+  root (`<TMPDIR>/tbh-process-lifetime-memory-*`) lands **"inside the configured
+  workspace or repository"** — e.g. `workspace=/tmp/ws-*` with `TMPDIR=/tmp` exits
+  1. The workspace is deliberately an empty **non-repository** directory.
+  (`doubt=1`: whether the host also discovers an ancestor `.git` root when
+  defining "repository" — e.g. if `<DATA_DIR>` sits inside a git checkout — is
+  inferred from the binary's error string, not documented in the public SDK;
+  falsifier: a workspace inside a git repository triggers or alters the refusal.)
+  `assertMuseCliDirPlacement` compares **realpaths** (`fs.realpathSync` through
+  the deepest existing ancestor) before `mkdtemp` creates the workspace, so a
+  symlinked `tmp/` pointing into `workspace-*` is rejected without leaving a
+  stray directory, a symlinked `tmp/` is rejected via `lstat` before any `chmod`,
+  and `os.tmpdir()` itself is forbidden. At startup, `sweepStaleMuseWorkspaces`
+  uses explicit ownership sidecars (`<workspace>.owner.json` holding `{pid,
+  startTicks, hostname}`, written atomically via a same-directory temp file +
+  rename with mode `0600`, keeping the workspace itself empty) and reclaims a
+  `workspace-*` only when its local owner pid is dead (`process.kill(pid, 0)`
+  → `ESRCH`; `EPERM` counts as alive), when raw `/proc/<pid>/stat` `starttime`
+  ticks differ from the recorded `startTicks` (ticks-to-ticks comparison needs
+  no `USER_HZ`/`btime` conversion and is immune to NTP/clock steps; when ticks
+  are unknown on either side, a live pid is always KEPT), or when the directory
+  has no valid owner record and is older than 24 h. Orphaned regular-file
+  `workspace-*.owner.json` sidecars whose directory is already gone, plus stale
+  `workspace-*.owner.json.*.tmp` regular files older than 1 h (young temp files
+  and symlinks are never touched). `startTicks` is omitted when unknown and only
+  an explicit finite number counts as known (`null` never coerces to tick 0).
+  Workspaces owned by another hostname (shared data dir) are left untouched. On
+  shutdown, `custom-server.js` registers its SIGINT/SIGTERM hook
+  (`createShutdownHandler`, which calls `closeMuseCliHost()`) independently of
+  `backgroundTokenRefresh` import success, logs category-only `[Shutdown]`
+  warnings (validated error name/code, never message bodies) on shutdown
+  failures, and a lazy `process.once("exit")` hook removes the workspace
+  synchronously. The `"serve"` subcommand is required: without it `muse` starts
+  the interactive TUI and exits 0 (`cleanShutdown`) on piped stdio before
+  answering `initialize`.
+- **Usage read (`usage/read`):** `MuseCliHost.readUsage()` (or `readMuseCliUsage()`)
+  calls `client.readUsage()` on the shared host — a query, never a model turn.
 - **Sessions:** cached per `connectionId:providerSessionId` (LRU cap 64). Model changes call
   `session.setModel({ modelId })`; evicted (LRU), discarded, or host-closed sessions are released
   with `session.leave({ stop: true })` so loaded transcripts and background work do not leak.
