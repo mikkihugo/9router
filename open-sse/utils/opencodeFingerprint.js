@@ -443,6 +443,22 @@ export function takeRenamedToolNames(body) {
 
 // Response side -------------------------------------------------------------
 
+// An alias can itself be aliased: the translator renames a colliding tool on
+// the way out, and the executor's gate-fallback retry renames every tool again
+// on a body that already carries the translator's aliases. Walk the chain so the
+// caller always gets the name it declared.
+const MAX_ALIAS_HOPS = 8;
+
+function originalToolName(name, map) {
+  let current = name;
+  for (let hop = 0; hop < MAX_ALIAS_HOPS; hop += 1) {
+    const next = map.get(current);
+    if (typeof next !== "string" || next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 /** Restore caller tool spellings in supported response/event shapes. */
 export function restoreToolNames(payload, map) {
   if (!map?.size || !payload) return payload;
@@ -459,7 +475,7 @@ export function restoreToolNames(payload, map) {
   if (payload.type === "content_block_start") {
     const block = payload.content_block;
     if (block?.type === "tool_use" && typeof block.name === "string" && map.has(block.name)) {
-      put("content_block", { ...block, name: map.get(block.name) });
+      put("content_block", { ...block, name: originalToolName(block.name, map) });
     }
   }
 
@@ -467,7 +483,7 @@ export function restoreToolNames(payload, map) {
   if (Array.isArray(payload.content)) {
     put("content", payload.content.map((block) =>
       block?.type === "tool_use" && typeof block.name === "string" && map.has(block.name)
-        ? { ...block, name: map.get(block.name) }
+        ? { ...block, name: originalToolName(block.name, map) }
         : block));
   }
 
@@ -483,7 +499,7 @@ export function restoreToolNames(payload, map) {
           const name = call?.function?.name;
           if (typeof name === "string" && map.has(name)) {
             changed = true;
-            return { ...call, function: { ...call.function, name: map.get(name) } };
+            return { ...call, function: { ...call.function, name: originalToolName(name, map) } };
           }
           return call;
         });
@@ -497,7 +513,7 @@ export function restoreToolNames(payload, map) {
   if (Array.isArray(payload.output)) {
     put("output", payload.output.map((item) =>
       item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
-        ? { ...item, name: map.get(item.name) }
+        ? { ...item, name: originalToolName(item.name, map) }
         : item));
   }
 
@@ -507,7 +523,7 @@ export function restoreToolNames(payload, map) {
       ...payload.response,
       output: payload.response.output.map((item) =>
         item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
-          ? { ...item, name: map.get(item.name) }
+          ? { ...item, name: originalToolName(item.name, map) }
           : item)
     });
   }
@@ -515,7 +531,13 @@ export function restoreToolNames(payload, map) {
   // OpenAI Responses SSE events such as response.output_item.added/done.
   const item = payload.item;
   if (item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)) {
-    put("item", { ...item, name: map.get(item.name) });
+    put("item", { ...item, name: originalToolName(item.name, map) });
+  }
+
+  // OpenAI Responses function_call_arguments.done carries the name at the top level.
+  if (payload.type === "response.function_call_arguments.done"
+    && typeof payload.name === "string" && map.has(payload.name)) {
+    put("name", originalToolName(payload.name, map));
   }
 
   return out;

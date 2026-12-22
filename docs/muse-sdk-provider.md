@@ -158,7 +158,7 @@ No impersonation, captured client payloads, or tool renaming is used.
 
 | Condition | Result |
 | --- | --- |
-| Request has `tools`, `tool_choice`, or tool-call/result history | HTTP 400 `"tools not supported by muse-cli yet"` before spawning (request-scoped; does not lock the account) |
+| Request has `tools`, `tool_choice`, or tool-call/result history | The connection is filtered out as ineligible during selection (`requiresClientTools`), so the request is served by another `muse` connection or waits for one instead of burning an attempt here. A caller that reaches the executor directly still gets HTTP 400 `"tools not supported by muse-cli yet"` before spawning (request-scoped; does not lock the account) |
 | Empty text prompt | HTTP 400 `"muse-cli requires a non-empty text prompt"` |
 | `muse` missing / not signed in, SDK missing, handshake or `turn/start` failure | HTTP 502 JSON `muse-cli: <cause>` before streaming |
 | Mid-turn `terminal: "failed"` or host death after streaming starts | SSE `error` frame (`status: 502`) + `[DONE]`, never a fake `finish_reason: "stop"`; non-streaming clients receive HTTP 502 JSON |

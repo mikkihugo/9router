@@ -6,9 +6,10 @@
  * subscription keys work without impersonating the Muse client while ordinary
  * tool names keep their spelling.
  *
- * The reserved set is the union of two independent sources:
- *   * cheaper-inference/OmniRoute PR #18720 (merged, v3.8.53) — eight names.
- *   * BlockedPath/pi-meta-oauth issues #37/#39/#41 — nine names verified live.
+ * The reserved set is the v3 collision set from the wire adapter contract
+ * shipped with opencode-muse-auth@0.5.0 (ADAPTER_CONTRACT.md), which supersedes
+ * the earlier union of cheaper-inference/OmniRoute PR #18720 and
+ * BlockedPath/pi-meta-oauth issues #37/#39/#41.
  */
 import { describe, expect, it, vi } from "vitest";
 import "../translator/registerAll.js";
@@ -20,6 +21,7 @@ vi.mock("@/lib/usageDb.js", () => ({
 }));
 
 const { FORMATS } = await import("../../open-sse/translator/formats.js");
+const { MUSE_CODE_RESERVED_TOOL_NAMES } = await import("../../open-sse/translator/concerns/toolNamePrefix.js");
 const { translateRequest, translateResponse } = await import("../../open-sse/translator/index.js");
 const { createSSETransformStreamWithLogger, createPassthroughStreamWithLogger } = await import("../../open-sse/utils/stream.js");
 const { handleForcedSSEToJson } = await import("../../open-sse/handlers/chatCore/sseToJsonHandler.js");
@@ -42,6 +44,20 @@ const RESERVED_TOOL_NAMES = [
   "workflow",
   "get_goal",
   "search",
+];
+
+// ADAPTER_CONTRACT v3, "Builtin collision set (v3)": 40 names, each probed
+// individually against api.meta.ai on 2026-10-30.
+const V3_COLLISION_TOOL_NAMES = [
+  "workflow", "read_file", "write_file", "edit_file", "bash", "bash_input",
+  "search", "web_search", "web_fetch", "powershell", "powershell_input",
+  "read_memory", "add_memory", "edit_memory", "read_skill", "write_todos",
+  "monitor", "work_status", "work_list", "work_stop", "snooze_reminder",
+  "apply_patch", "shell", "create_goal", "get_goal", "update_goal",
+  "report_progress", "request_user_input", "cron_create", "cron_delete",
+  "cron_list", "send_session_message", "list_peer_sessions",
+  "subagent_send_message", "subagent_cancel", "subagent_spawn",
+  "subagent_status", "subagent_wait", "subagent_read_result", "tool_search",
 ];
 
 function chatTool(name) {
@@ -105,6 +121,16 @@ describe("Muse Responses tool name prefix", () => {
 
   it("test_request_prefix_muse_oauth_each_reserved_tool_name_is_aliased_outbound", () => {
     for (const name of RESERVED_TOOL_NAMES) {
+      const out = translateMuse(chatBody({ tools: [chatTool(name)] }));
+      expect(out.tools[0].name).toBe(`_${name}`);
+      expect(out._toolNameMap.get(`_${name}`)).toBe(name);
+    }
+  });
+
+  it("test_request_prefix_muse_oauth_v3_collision_set_is_fully_aliased_outbound", () => {
+    expect(V3_COLLISION_TOOL_NAMES).toHaveLength(40);
+    for (const name of V3_COLLISION_TOOL_NAMES) {
+      expect(MUSE_CODE_RESERVED_TOOL_NAMES.has(name)).toBe(true);
       const out = translateMuse(chatBody({ tools: [chatTool(name)] }));
       expect(out.tools[0].name).toBe(`_${name}`);
       expect(out._toolNameMap.get(`_${name}`)).toBe(name);

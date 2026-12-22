@@ -57,16 +57,34 @@ describe("MiniMax plan-limit classification", () => {
 describe("Muse subscription key refusal", () => {
   const ATTESTATION_403 = '[403]: {"error":{"code":"client_attestation_denied","message":"Muse Code subscriptions cover requests from the Muse Code client only."}}';
 
-  it("locks the whole account for the cap", () => {
-    expect(checkFallbackError(403, ATTESTATION_403, 0, "muse")).toMatchObject({
-      shouldFallback: true,
-      accountWide: true,
-      cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS,
-    });
+  // Meta's client check refuses a subscription request intermittently — one
+  // account served 2191 requests in a day and was refused 7 times. A 30-minute
+  // account-wide lock turned one refusal into a 30-minute outage for every Muse
+  // model and pushed the traffic onto the muse-cli connection, which cannot
+  // serve tool requests at all.
+  it("locks only the refused model, and only briefly", () => {
+    const verdict = checkFallbackError(403, ATTESTATION_403, 0, "muse");
+
+    expect(verdict.shouldFallback).toBe(true);
+    expect(verdict.accountWide).toBeFalsy();
+    expect(verdict.cooldownMs).toBeGreaterThan(0);
+    expect(verdict.cooldownMs).toBeLessThanOrEqual(60 * 1000);
   });
 
   it("does not widen the same wording for another provider", () => {
     expect(checkFallbackError(403, ATTESTATION_403, 0, "openai").accountWide).toBeFalsy();
+  });
+
+  it("writes a per-model lock instead of the account-wide one", async () => {
+    dbMocks.getProviderConnections.mockResolvedValue([
+      { id: "muse-a", provider: "muse", name: "muse-a", backoffLevel: 0 },
+    ]);
+
+    await markAccountUnavailable("muse-a", 403, ATTESTATION_403, "muse", "muse-spark-1.3-contributor");
+
+    const update = dbMocks.updateProviderConnection.mock.calls[0][1];
+    expect(update).toHaveProperty("modelLock_muse-spark-1.3-contributor");
+    expect(update).not.toHaveProperty("modelLock___all");
   });
 });
 

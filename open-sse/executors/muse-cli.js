@@ -19,7 +19,7 @@ import { formatSSE } from "../utils/streamHelpers.js";
 import { SSE_DONE, SSE_HEADERS } from "../utils/sseConstants.js";
 import {
   MUSE_CLI_BASE_URL,
-  hasUnsupportedMuseCliTools,
+  requestUsesClientTools,
 } from "../services/museCli.js";
 import { ensureMuseCliHost } from "../services/museCliHost.js";
 
@@ -273,7 +273,7 @@ export class MuseCliExecutor extends BaseExecutor {
   }
 
   async execute({ model, body, signal, log, credentials, providerSessionId }) {
-    if (hasUnsupportedMuseCliTools(body)) {
+    if (requestUsesClientTools(body)) {
       return this.errorResult(HTTP_STATUS.BAD_REQUEST, "tools not supported by muse-cli yet", body);
     }
     const prompt = buildMuseCliPrompt(body);
