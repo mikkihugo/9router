@@ -5,40 +5,60 @@ import { OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
 export const MAX_PREFIXED_TOOL_NAME_LEN = 64;
 
 // Meta rejects a Muse Code subscription Responses request with 403
-// client_attestation_denied when a function tool shares a name with one of its
-// reserved builtins. Two independent sources name the triggers:
-//   * cheaper-inference/OmniRoute PR #18720 (merged, v3.8.53) — eight names,
-//     aliased only on the muse-code Responses wire.
-//   * BlockedPath/pi-meta-oauth issues #37/#39/#41 — nine names verified live
-//     against POST https://api.meta.ai/v1/responses with a subscription key.
-// The union is the safe set: a name either source lists can still 403, and a
-// name neither lists is left untouched so ordinary tools keep their spelling.
-const OMNIROUTE_MUSE_BUILTIN_TOOL_NAMES = Object.freeze([
+// client_attestation_denied when a flat function tool declares a name that
+// collides with one of Muse Code's builtins. The gate reads the declared tool
+// names, not the client identity: headers, user agent and the rest of the
+// payload do not change the outcome, and ONE colliding name fails the whole
+// request.
+//
+// This is the v3 collision set from the wire adapter contract shipped with
+// opencode-muse-auth@0.5.0 (ADAPTER_CONTRACT.md, "Builtin collision set (v3)"):
+// 40 names from the 1.4.14 binary's tool catalog plus `muse exec` captures, each
+// probed individually against api.meta.ai on 2026-10-30. `tool_search` stays in
+// the set defensively. The earlier union of cheaper-inference/OmniRoute #18720
+// and BlockedPath/pi-meta-oauth #37/#39/#41 is a subset of it, so every name
+// that was aliased before is still aliased.
+export const MUSE_CODE_RESERVED_TOOL_NAMES = new Set([
+  "workflow",
   "read_file",
   "write_file",
   "edit_file",
   "bash",
+  "bash_input",
+  "search",
   "web_search",
-  "tool_search",
+  "web_fetch",
+  "powershell",
+  "powershell_input",
+  "read_memory",
+  "add_memory",
+  "edit_memory",
+  "read_skill",
+  "write_todos",
+  "monitor",
+  "work_status",
+  "work_list",
+  "work_stop",
+  "snooze_reminder",
+  "apply_patch",
+  "shell",
+  "create_goal",
+  "get_goal",
+  "update_goal",
+  "report_progress",
+  "request_user_input",
+  "cron_create",
+  "cron_delete",
+  "cron_list",
+  "send_session_message",
+  "list_peer_sessions",
   "subagent_send_message",
   "subagent_cancel",
-]);
-
-const PI_META_OAUTH_MUSE_BUILTIN_TOOL_NAMES = Object.freeze([
-  "bash",
-  "shell",
-  "web_search",
-  "workflow",
-  "get_goal",
-  "read_file",
-  "write_file",
-  "edit_file",
-  "search",
-]);
-
-export const MUSE_CODE_RESERVED_TOOL_NAMES = new Set([
-  ...OMNIROUTE_MUSE_BUILTIN_TOOL_NAMES,
-  ...PI_META_OAUTH_MUSE_BUILTIN_TOOL_NAMES,
+  "subagent_spawn",
+  "subagent_status",
+  "subagent_wait",
+  "subagent_read_result",
+  "tool_search",
 ]);
 
 function declaredFunctionToolNames(tools) {
@@ -71,13 +91,13 @@ function deterministicWireName(name, prefix, reserved) {
   return candidate;
 }
 
-function buildWireNameMaps(names, prefix) {
+function buildWireNameMaps(names, prefix, aliasAll = false) {
   const uniqueNames = [...new Set(names)];
   const reserved = new Set(uniqueNames);
   const wireByOriginal = new Map();
   const toolNameMap = new Map();
   for (const name of uniqueNames) {
-    if (!MUSE_CODE_RESERVED_TOOL_NAMES.has(name)) continue;
+    if (!aliasAll && !MUSE_CODE_RESERVED_TOOL_NAMES.has(name)) continue;
     const wire = deterministicWireName(name, prefix, reserved);
     if (wire === null || wire === name) continue;
     reserved.add(wire);
@@ -125,12 +145,18 @@ function renameToolChoice(toolChoice, wireByOriginal) {
  * name passes through unchanged. Only names declared in `tools` are aliased
  * (never double-prefixed, and undeclared history calls stay consistent with
  * what the caller sent).
+ *
+ * `aliasAll` rewrites every declared function tool instead of the collision set
+ * alone. It is the fallback the executor uses after Meta refuses a request the
+ * collision set did not cover: a Muse builtin this release does not know yet
+ * cannot take the subscription lane down. See ADAPTER_CONTRACT v3, "Automatic
+ * fallback".
  */
-export function prefixResponsesToolNames(body, prefix) {
+export function prefixResponsesToolNames(body, prefix, { aliasAll = false } = {}) {
   const names = declaredFunctionToolNames(body?.tools);
   if (names.length === 0) return { body, toolNameMap: null };
 
-  const { wireByOriginal, toolNameMap } = buildWireNameMaps(names, prefix);
+  const { wireByOriginal, toolNameMap } = buildWireNameMaps(names, prefix, aliasAll);
   if (wireByOriginal.size === 0) return { body, toolNameMap: null };
 
   const next = {

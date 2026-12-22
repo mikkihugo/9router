@@ -10,6 +10,7 @@ import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
 import { recoverClaudeRateLimitLocks, isClaudeUsageAvailable } from "./claudeQuotaRecovery.js";
 import { recoverMinimaxRateLimitLocks } from "./minimaxQuotaRecovery.js";
 import { connectionServesKind } from "@/lib/connectionServiceKinds.js";
+import { connectionSupportsClientTools } from "open-sse/services/museCli.js";
 import * as log from "../utils/logger.js";
 
 // Providers whose usage endpoint can prove an upstream rate limit was reset early.
@@ -39,6 +40,7 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string|null} model - Model name for per-model rate limit filtering
  * @param {object} options - Optional connection selection constraints
  * @param {string} [options.authType] - Require connections of the given authentication type
+ * @param {boolean} [options.requiresClientTools] - Skip connections whose transport cannot carry client tools
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
   const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
@@ -70,6 +72,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
   const requestedModel = options?.requestedModel || model;
   const requiredAuthType = options?.authType;
   const requiredServiceKind = options?.serviceKind;
+  const requiresClientTools = options?.requiresClientTools === true;
   // Acquire mutex to prevent race conditions
   const currentMutex = selectionMutex;
   let resolveMutex;
@@ -112,7 +115,8 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     const activeConnections = await getProviderConnections({ provider: providerId, isActive: true });
     let connections = activeConnections.filter((connection) =>
       (!requiredAuthType || connection.authType === requiredAuthType)
-      && (!requiredServiceKind || connectionServesKind(connection, requiredServiceKind)));
+      && (!requiredServiceKind || connectionServesKind(connection, requiredServiceKind))
+      && (!requiresClientTools || connectionSupportsClientTools(connection)));
     if (providerId === "ollama" && model && model !== "webfetch:ollama") {
       const canonicalModel = ollamaCloudAccountModelId(model);
       connections = connections.filter(({ providerSpecificData }) => {

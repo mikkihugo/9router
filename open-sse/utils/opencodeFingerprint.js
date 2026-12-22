@@ -443,6 +443,35 @@ export function takeRenamedToolNames(body) {
 
 // Response side -------------------------------------------------------------
 
+// An alias can itself be aliased: the translator renames a colliding tool on
+// the way out, and the executor's gate-fallback retry renames every tool again
+// on a body that already carries the translator's aliases. Walk the chain so the
+// caller always gets the name it declared.
+const MAX_ALIAS_HOPS = 8;
+
+function originalToolName(name, map) {
+  let current = name;
+  for (let hop = 0; hop < MAX_ALIAS_HOPS; hop += 1) {
+    const next = map.get(current);
+    if (typeof next !== "string" || next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function restoreFunctionCallItem(item, map) {
+  return item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
+    ? { ...item, name: originalToolName(item.name, map) }
+    : item;
+}
+
+// An echoed tool declaration carries the wire name just like a call does.
+function restoreToolDeclaration(tool, map) {
+  return typeof tool?.name === "string" && map.has(tool.name)
+    ? { ...tool, name: originalToolName(tool.name, map) }
+    : tool;
+}
+
 /** Restore caller tool spellings in supported response/event shapes. */
 export function restoreToolNames(payload, map) {
   if (!map?.size || !payload) return payload;
@@ -459,7 +488,7 @@ export function restoreToolNames(payload, map) {
   if (payload.type === "content_block_start") {
     const block = payload.content_block;
     if (block?.type === "tool_use" && typeof block.name === "string" && map.has(block.name)) {
-      put("content_block", { ...block, name: map.get(block.name) });
+      put("content_block", { ...block, name: originalToolName(block.name, map) });
     }
   }
 
@@ -467,7 +496,7 @@ export function restoreToolNames(payload, map) {
   if (Array.isArray(payload.content)) {
     put("content", payload.content.map((block) =>
       block?.type === "tool_use" && typeof block.name === "string" && map.has(block.name)
-        ? { ...block, name: map.get(block.name) }
+        ? { ...block, name: originalToolName(block.name, map) }
         : block));
   }
 
@@ -483,7 +512,7 @@ export function restoreToolNames(payload, map) {
           const name = call?.function?.name;
           if (typeof name === "string" && map.has(name)) {
             changed = true;
-            return { ...call, function: { ...call.function, name: map.get(name) } };
+            return { ...call, function: { ...call.function, name: originalToolName(name, map) } };
           }
           return call;
         });
@@ -495,27 +524,40 @@ export function restoreToolNames(payload, map) {
 
   // OpenAI Responses final JSON body.
   if (Array.isArray(payload.output)) {
-    put("output", payload.output.map((item) =>
-      item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
-        ? { ...item, name: map.get(item.name) }
-        : item));
+    put("output", payload.output.map((item) => restoreFunctionCallItem(item, map)));
   }
 
-  // OpenAI Responses response.completed SSE event (passthrough stream).
-  if (Array.isArray(payload.response?.output)) {
-    put("response", {
-      ...payload.response,
-      output: payload.response.output.map((item) =>
-        item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
-          ? { ...item, name: map.get(item.name) }
-          : item)
-    });
+  // Echoed tool declarations: a non-stream body and the `tools` echo of
+  // response.created / response.completed carry the wire names too.
+  if (Array.isArray(payload.tools)) {
+    const tools = payload.tools.map((tool) => restoreToolDeclaration(tool, map));
+    if (tools.some((tool, index) => tool !== payload.tools[index])) put("tools", tools);
+  }
+
+  // OpenAI Responses response.* SSE event (passthrough stream). `output` items
+  // and the echoed `tools` are restored in ONE replacement: put() overwrites the
+  // whole key, so a second put would drop the first one's work.
+  if (payload.response && typeof payload.response === "object") {
+    let nextResponse = payload.response;
+    if (Array.isArray(nextResponse.output)) {
+      nextResponse = { ...nextResponse, output: nextResponse.output.map((item) => restoreFunctionCallItem(item, map)) };
+    }
+    if (Array.isArray(nextResponse.tools)) {
+      nextResponse = { ...nextResponse, tools: nextResponse.tools.map((tool) => restoreToolDeclaration(tool, map)) };
+    }
+    if (nextResponse !== payload.response) put("response", nextResponse);
   }
 
   // OpenAI Responses SSE events such as response.output_item.added/done.
   const item = payload.item;
   if (item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)) {
-    put("item", { ...item, name: map.get(item.name) });
+    put("item", { ...item, name: originalToolName(item.name, map) });
+  }
+
+  // OpenAI Responses function_call_arguments.done carries the name at the top level.
+  if (payload.type === "response.function_call_arguments.done"
+    && typeof payload.name === "string" && map.has(payload.name)) {
+    put("name", originalToolName(payload.name, map));
   }
 
   return out;

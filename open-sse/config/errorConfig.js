@@ -47,6 +47,11 @@ const COOLDOWN = {
   short: 5 * 1000,
 };
 
+// A refused Muse client attestation is a per-request verdict, not an exhausted
+// quota: long enough to stop a retry storm, short enough that the connection
+// serves the next request.
+export const MUSE_ATTESTATION_COOLDOWN_MS = 60 * 1000;
+
 /**
  * Unified error classification rules.
  * Checked top-to-bottom: text rules first (by order), then status rules.
@@ -75,9 +80,13 @@ export const ERROR_RULES = [
   // cooldown. Lock the whole account, like GitHub's monthly limit.
   { provider: "minimax", text: "token plan usage limit", cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS, accountWide: true },
   { provider: "minimax-code-global", text: "token plan usage limit", cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS, accountWide: true },
-  // A Muse Code subscription key is refused for every model when it is not sent by
-  // the Muse Code client; lock the whole account instead of one model at a time.
-  { provider: "muse", text: "client_attestation_denied", cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS, accountWide: true },
+  // Meta's client check refuses a Muse Code subscription request intermittently:
+  // one account served 2191 requests in a day and was refused 7 times, on shapes
+  // that passed moments earlier. An account-wide 30-minute lock turned one
+  // refusal into a 30-minute outage for every Muse model and pushed the traffic
+  // onto the muse-cli connection, which cannot serve tool requests. Lock only
+  // the refused model, briefly, so the next request retries the same connection.
+  { provider: "muse", text: "client_attestation_denied", cooldownMs: MUSE_ATTESTATION_COOLDOWN_MS },
   { text: "no credentials",           cooldownMs: COOLDOWN.long },
   { text: "request not allowed",      cooldownMs: COOLDOWN.short },
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
