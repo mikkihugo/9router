@@ -167,6 +167,41 @@ describe("muse tool-name gate fallback", () => {
     expect(sse).toContain('"name":"get_weather"');
   });
 
+  it("restores the caller's names in the tools echoed by a non-stream reply", async () => {
+    fetchStub
+      .mockResolvedValueOnce(jsonResponse(ATTESTATION_DENIED, 403))
+      .mockResolvedValueOnce(jsonResponse({
+        id: "resp_1",
+        object: "response",
+        status: "completed",
+        model: MODEL,
+        tools: [{ type: "function", name: "_get_weather", description: "w", parameters: { type: "object" } }],
+        output: [{ type: "function_call", id: "fc_1", call_id: "call_1", name: "_get_weather", arguments: "{}" }],
+      }, 200));
+
+    const result = await responsesRequest();
+
+    const json = await result.response.json();
+    expect(json.tools[0].name).toBe("get_weather");
+    expect(json.output[0].name).toBe("get_weather");
+  });
+
+  it("restores the caller's names in the tools echoed by stream events", async () => {
+    fetchStub
+      .mockResolvedValueOnce(jsonResponse(ATTESTATION_DENIED, 403))
+      .mockResolvedValueOnce(sseResponse([
+        { type: "response.created", response: { id: "resp_1", status: "in_progress", tools: [{ type: "function", name: "_get_weather" }] } },
+        { type: "response.output_item.done", output_index: 0, item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "_get_weather", arguments: "{}" } },
+        { type: "response.completed", response: { id: "resp_1", status: "completed", tools: [{ type: "function", name: "_get_weather" }], output: [{ id: "fc_1", type: "function_call", call_id: "call_1", name: "_get_weather", arguments: "{}" }] } },
+      ]));
+
+    const result = await responsesRequest({ stream: true });
+
+    const sse = await result.response.text();
+    expect(sse).not.toContain("_get_weather");
+    expect(sse).toContain('"name":"get_weather"');
+  });
+
   it("gives up after one retry so a persistent refusal still fails over", async () => {
     fetchStub.mockResolvedValue(jsonResponse(ATTESTATION_DENIED, 403));
 

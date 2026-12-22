@@ -459,6 +459,19 @@ function originalToolName(name, map) {
   return current;
 }
 
+function restoreFunctionCallItem(item, map) {
+  return item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
+    ? { ...item, name: originalToolName(item.name, map) }
+    : item;
+}
+
+// An echoed tool declaration carries the wire name just like a call does.
+function restoreToolDeclaration(tool, map) {
+  return typeof tool?.name === "string" && map.has(tool.name)
+    ? { ...tool, name: originalToolName(tool.name, map) }
+    : tool;
+}
+
 /** Restore caller tool spellings in supported response/event shapes. */
 export function restoreToolNames(payload, map) {
   if (!map?.size || !payload) return payload;
@@ -511,21 +524,28 @@ export function restoreToolNames(payload, map) {
 
   // OpenAI Responses final JSON body.
   if (Array.isArray(payload.output)) {
-    put("output", payload.output.map((item) =>
-      item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
-        ? { ...item, name: originalToolName(item.name, map) }
-        : item));
+    put("output", payload.output.map((item) => restoreFunctionCallItem(item, map)));
   }
 
-  // OpenAI Responses response.completed SSE event (passthrough stream).
-  if (Array.isArray(payload.response?.output)) {
-    put("response", {
-      ...payload.response,
-      output: payload.response.output.map((item) =>
-        item?.type === "function_call" && typeof item.name === "string" && map.has(item.name)
-          ? { ...item, name: originalToolName(item.name, map) }
-          : item)
-    });
+  // Echoed tool declarations: a non-stream body and the `tools` echo of
+  // response.created / response.completed carry the wire names too.
+  if (Array.isArray(payload.tools)) {
+    const tools = payload.tools.map((tool) => restoreToolDeclaration(tool, map));
+    if (tools.some((tool, index) => tool !== payload.tools[index])) put("tools", tools);
+  }
+
+  // OpenAI Responses response.* SSE event (passthrough stream). `output` items
+  // and the echoed `tools` are restored in ONE replacement: put() overwrites the
+  // whole key, so a second put would drop the first one's work.
+  if (payload.response && typeof payload.response === "object") {
+    let nextResponse = payload.response;
+    if (Array.isArray(nextResponse.output)) {
+      nextResponse = { ...nextResponse, output: nextResponse.output.map((item) => restoreFunctionCallItem(item, map)) };
+    }
+    if (Array.isArray(nextResponse.tools)) {
+      nextResponse = { ...nextResponse, tools: nextResponse.tools.map((tool) => restoreToolDeclaration(tool, map)) };
+    }
+    if (nextResponse !== payload.response) put("response", nextResponse);
   }
 
   // OpenAI Responses SSE events such as response.output_item.added/done.
