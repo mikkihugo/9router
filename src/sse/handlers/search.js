@@ -30,12 +30,69 @@ export async function handleSearch(request) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid JSON body");
   }
 
+  return routeSearchRequest(body, request);
+}
+
+// Default search provider for SearXNG-compatible GET requests that omit `provider`.
+const DEFAULT_GET_SEARCH_PROVIDER = "searxng";
+
+/**
+ * GET /v1/search - SearXNG-compatible search endpoint.
+ * Query params: q (required), format=json, max_results, provider (defaults to searxng).
+ * Runs the same provider/combo/no-auth flow as POST, then reshapes the unified
+ * payload into SearXNG JSON for OMO web_search and other SearXNG clients.
+ */
+export async function handleSearchGet(request) {
+  const url = new URL(request.url);
+  const q = url.searchParams.get("q");
+  if (!q || !q.trim()) {
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required parameter: q");
+  }
+
+  const maxResultsParam = url.searchParams.get("max_results");
+  const body = {
+    query: q.trim(),
+    provider: url.searchParams.get("provider") || url.searchParams.get("model") || DEFAULT_GET_SEARCH_PROVIDER,
+    max_results: maxResultsParam !== null && Number.isFinite(Number(maxResultsParam)) ? Number(maxResultsParam) : undefined,
+  };
+
+  const response = await routeSearchRequest(body, request);
+  if (!response.ok) return response;
+
+  const data = await response.json().catch(() => null);
+  if (!data) return response;
+  return jsonDataResponse(toSearXNGPayload(data), response.status);
+}
+
+/** Map the unified search payload to SearXNG's JSON shape. */
+export function toSearXNGPayload(data) {
+  const results = Array.isArray(data?.results) ? data.results : [];
+  return {
+    query: data?.query ?? "",
+    number_of_results: results.length,
+    results: results.map((r) => ({
+      title: r.title ?? "",
+      url: r.url ?? "",
+      content: r.content?.text || r.snippet || "",
+      publishedDate: r.published_at || undefined,
+    })),
+  };
+}
+
+function jsonDataResponse(payload, status) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function routeSearchRequest(body, request) {
   const url = new URL(request.url);
   // Accept either `provider` or `model` (UI sends `model` since provider IS the model for webSearch)
   const providerInput = body.provider || body.model;
   const query = body.query;
 
-  log.request("POST", `${url.pathname} | ${providerInput}`);
+  log.request(request.method, `${url.pathname} | ${providerInput}`);
 
   // Log API key (masked)
   const apiKey = extractApiKey(request);
