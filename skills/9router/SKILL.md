@@ -22,7 +22,7 @@ Verify: `curl $NINEROUTER_URL/api/health` → `{"ok":true}`
 
 In **Dashboard → Endpoint**, copy the public tunnel base URL. For automation, read `tunnel.publicUrl` from the local authenticated `GET /api/tunnel/status` response and append `/v1` for OpenAI-compatible clients. Use the origin without `/v1` for `NINEROUTER_URL`, since the requests in this skill add that path.
 
-The gateway persists a six-character `tunnel.shortId` and builds `https://r<shortId>.abc-tunnel.us`. The leading `r` is part of the hostname. `tunnel.tunnelUrl` is the current Cloudflare quick-tunnel origin and can change on restart. Use it for diagnostics. Keep the stable public URL in remote client configuration and verify it independently with an authenticated `GET /v1/models` before reporting it healthy.
+The gateway persists a six-character `tunnel.shortId` and builds `https://r<shortId>.abc-tunnel.us`. The leading `r` is part of the hostname. `tunnel.tunnelUrl` is the current Cloudflare quick-tunnel origin and can change on restart. Use it for diagnostics. Keep the stable public URL in remote client configuration. Verify it from the caller’s host with an authenticated `curl` request to `/v1/models` and check for HTTP 200 with a model list. A Cloudflare 1010 response is an edge rejection of that client; confirm with a standard API client before changing the tunnel mapping.
 
 ## Discover models
 
