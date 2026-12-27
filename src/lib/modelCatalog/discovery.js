@@ -613,9 +613,13 @@ const MODEL_FIELDS = [
   "supportedEffortLevels", "supportsStreamingTools", "supportsParallelToolCalls",
 ];
 
-function nonChatKind(model, id) {
+function nonChatKind(model, id, provider) {
   const type = model.kind || model.type;
   if (["image", "embedding", "stt", "tts", "video", "systemone", "imageToText"].includes(type)) return type;
+  // Agnes lists media and chat together without type metadata.
+  if (provider === "agnes" && /^agnes-(image|video)-/.test(id)) {
+    return id.startsWith("agnes-image-") ? "image" : "video";
+  }
   if (/embed/i.test(id)) return "embedding";
   if (/^(whisper|gpt-.*-transcribe)/i.test(id)) return "stt";
   if (/^(tts-|gpt-.*-tts)/i.test(id)) return "tts";
@@ -633,7 +637,7 @@ function normalizeCatalog(provider, rows) {
     const id = raw.trim();
     if (models.has(id) || /[\x00-\x1f]/.test(id)) continue;
     const original = known.get(id);
-    const kind = original?.kind || original?.type || nonChatKind(m, id);
+    const kind = original?.kind || original?.type || nonChatKind(m, id, provider);
     const outputs = m.architecture?.output_modalities;
     if (!kind && Array.isArray(outputs) && !outputs.includes("text")) continue;
     if (!kind && /^(rerank|moderation|audio|realtime|fine-tuning)$/.test(m.type)) continue;

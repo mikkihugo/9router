@@ -60,3 +60,22 @@ it.each([
   expect(visible).toContain(`${alias}/custom-model`);
   expect(visible).not.toContain(`${alias}/MiniMax-M3`);
 }, 20000);
+
+it("keeps Agnes media and System One models out of the chat catalog", async () => {
+  const { discoverConnectionModels } = await import("@/lib/modelCatalog/discovery.js");
+  vi.stubGlobal("fetch", async () => Response.json({
+    data: [
+      { id: "agnes-3.0-pro" },
+      { id: "agnes-image-2.5-flash" },
+      { id: "agnes-video-3.0-preview" },
+      { id: "agnes-sys1-1.0" },
+    ],
+  }));
+  const { models } = await discoverConnectionModels({ provider: "agnes", apiKey: "fixture" });
+  expect(models.map(({ id, kind }) => [id, kind || "llm"])).toEqual([
+    ["agnes-3.0-pro", "llm"],
+    ["agnes-image-2.5-flash", "image"],
+    ["agnes-video-3.0-preview", "video"],
+    ["agnes-sys1-1.0", "systemone"],
+  ]);
+});
