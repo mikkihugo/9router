@@ -52,7 +52,10 @@ export async function handleSearchGet(request) {
   const maxResultsParam = url.searchParams.get("max_results");
   const body = {
     query: q.trim(),
-    provider: url.searchParams.get("provider") || url.searchParams.get("model") || DEFAULT_GET_SEARCH_PROVIDER,
+    provider: url.searchParams.get("provider")
+      || url.searchParams.get("model")
+      || process.env.NINEROUTER_SEARCH_GET_PROVIDER?.trim()
+      || DEFAULT_GET_SEARCH_PROVIDER,
     max_results: maxResultsParam !== null && Number.isFinite(Number(maxResultsParam)) ? Number(maxResultsParam) : undefined,
   };
 
