@@ -4,7 +4,7 @@ import { createErrorResult } from "../../utils/error.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { ResponsesJsonIdleTimeoutError } from "../../utils/responsesJsonIdleTimeout.js";
 import { describeResponsesFailure } from "../../utils/describeFailure.js";
-import { UPSTREAM_BODY_TOO_LARGE, contentLengthExceedsLimit, readBodyWithLimit, upstreamBodyLimitMessage } from "../../utils/upstreamBodyLimit.js";
+import { UPSTREAM_BODY_TOO_LARGE, contentLengthExceedsLimit, readBodyWithLimit, upstreamBodyLimitMessage, upstreamBodyTooLargeHeaders } from "../../utils/upstreamBodyLimit.js";
 import { FORMATS } from "../../translator/formats.js";
 import { openAICompletionToClaudeMessage } from "../../translator/concerns/claudeMessage.js";
 import { PROVIDERS } from "../../config/providers.js";
@@ -234,7 +234,7 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
     if (contentLengthExceedsLimit(providerResponse)) {
       try { await providerResponse.body?.cancel?.(); } catch { /* body may already be gone */ }
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
-      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(UPSTREAM_BODY_TOO_LARGE));
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(UPSTREAM_BODY_TOO_LARGE), undefined, upstreamBodyTooLargeHeaders());
     }
     try {
       const jsonResponse = await convertResponsesStreamToJson(providerResponse.body);
@@ -352,7 +352,8 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
     const body = await readBodyWithLimit(providerResponse);
     if (!body.ok) {
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
-      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason));
+      const requestHeaders = body.reason === UPSTREAM_BODY_TOO_LARGE ? upstreamBodyTooLargeHeaders() : null;
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason), undefined, requestHeaders);
     }
     const parsed = parseSSEToOpenAIResponse(body.text, model);
     if (!parsed) return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Invalid SSE response for non-streaming request");

@@ -13,6 +13,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { handleComboChat } from "../../open-sse/services/combo.js";
 import { checkFallbackError } from "../../open-sse/services/accountFallback.js";
+import {
+  REQUEST_ERROR_CODE_HEADER,
+  UPSTREAM_BODY_TOO_LARGE_CODE,
+  UPSTREAM_BODY_TOO_LARGE_MESSAGE,
+} from "../../open-sse/utils/upstreamBodyLimit.js";
 
 const silentLog = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
 
@@ -105,5 +110,29 @@ describe("combo fallback — request-scoped 4xx from a member", () => {
     const body = await result.json();
     expect(body.error.message).toBe("Request validation failed");
     expect(handleSingleModel).toHaveBeenCalledTimes(2);
+  });
+
+  it("advances past a body-too-large member carrying the structured marker", async () => {
+    const marked = new Response(JSON.stringify({ error: { message: UPSTREAM_BODY_TOO_LARGE_MESSAGE } }), {
+      status: 502,
+      headers: { "content-type": "application/json", [REQUEST_ERROR_CODE_HEADER]: UPSTREAM_BODY_TOO_LARGE_CODE },
+    });
+    const handleSingleModel = vi.fn(async (_body, modelStr) => (
+      modelStr === "provider-a/model-a"
+        ? marked
+        : jsonResponse({ choices: [{ message: { content: "served by member b" } }] })
+    ));
+
+    const result = await handleComboChat({
+      body: { messages: [{ role: "user", content: "hi" }] },
+      models: ["provider-a/model-a", "provider-b/model-b"],
+      handleSingleModel,
+      log: silentLog,
+      comboStrategy: "fallback",
+    });
+
+    expect(result.status).toBe(200);
+    expect(handleSingleModel.mock.calls.map(([, m]) => m)).toEqual(["provider-a/model-a", "provider-b/model-b"]);
+    expect((await result.json()).choices[0].message.content).toBe("served by member b");
   });
 });

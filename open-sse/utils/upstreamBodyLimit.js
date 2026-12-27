@@ -21,13 +21,14 @@
 // NINEROUTER_MAX_UPSTREAM_RESPONSE_BYTES (positive integer; anything else warns
 // and falls back to the default).
 const DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_UPSTREAM_RESPONSE_BYTES_LIMIT = 1024 * 1024 * 1024; // 1 GiB
 const MAX_UPSTREAM_RESPONSE_BYTES_ENV = "NINEROUTER_MAX_UPSTREAM_RESPONSE_BYTES";
 
 export const MAX_UPSTREAM_RESPONSE_BYTES = (() => {
   const raw = process.env[MAX_UPSTREAM_RESPONSE_BYTES_ENV];
   if (raw === undefined || raw.trim() === "") return DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES;
   const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_UPSTREAM_RESPONSE_BYTES_LIMIT) {
     console.warn(`[upstreamBodyLimit] ignoring invalid ${MAX_UPSTREAM_RESPONSE_BYTES_ENV}=${raw}; using ${DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES} bytes`);
     return DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES;
   }
@@ -40,6 +41,21 @@ export const UPSTREAM_BODY_READ_FAILED_MESSAGE = "Upstream response body could n
 
 export const UPSTREAM_BODY_TOO_LARGE = "upstream_body_too_large";
 export const UPSTREAM_BODY_READ_FAILED = "read_error";
+
+// Structured marker for the body-too-large result. The fallback classification
+// must not come from upstream-controlled error text, so the request-scoped
+// decision is carried by this code on a response header our own code sets.
+export const REQUEST_ERROR_CODE_HEADER = "x-9r-request-error-code";
+export const UPSTREAM_BODY_TOO_LARGE_CODE = UPSTREAM_BODY_TOO_LARGE;
+
+export function upstreamBodyTooLargeHeaders() {
+  return { [REQUEST_ERROR_CODE_HEADER]: UPSTREAM_BODY_TOO_LARGE_CODE };
+}
+
+/** Structured request error code attached by our own error results, or null. */
+export function getRequestErrorCode(response) {
+  return response?.headers?.get?.(REQUEST_ERROR_CODE_HEADER) ?? null;
+}
 
 /** Category-only message for a failed read, keyed by `readBodyWithLimit`'s reason. */
 export function upstreamBodyLimitMessage(reason) {

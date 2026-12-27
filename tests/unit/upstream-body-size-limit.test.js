@@ -267,7 +267,7 @@ describe("upstream body limit call sites", () => {
 describe("MAX_UPSTREAM_RESPONSE_BYTES environment override", () => {
   const ENV = "NINEROUTER_MAX_UPSTREAM_RESPONSE_BYTES";
 
-  it("reads a valid positive integer and falls back with a warning on invalid", async () => {
+  it("reads a valid positive integer and accepts the 1 GiB maximum", async () => {
     const original = process.env[ENV];
     try {
       process.env[ENV] = "12345";
@@ -275,14 +275,30 @@ describe("MAX_UPSTREAM_RESPONSE_BYTES environment override", () => {
       const valid = await import("../../open-sse/utils/upstreamBodyLimit.js");
       expect(valid.MAX_UPSTREAM_RESPONSE_BYTES).toBe(12345);
 
-      process.env[ENV] = "not-a-number";
+      process.env[ENV] = String(1024 * 1024 * 1024);
       vi.resetModules();
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const invalid = await import("../../open-sse/utils/upstreamBodyLimit.js");
-      expect(invalid.MAX_UPSTREAM_RESPONSE_BYTES).toBe(64 * 1024 * 1024);
-      expect(warn).toHaveBeenCalled();
-      warn.mockRestore();
+      const max = await import("../../open-sse/utils/upstreamBodyLimit.js");
+      expect(max.MAX_UPSTREAM_RESPONSE_BYTES).toBe(1024 * 1024 * 1024);
     } finally {
+      if (original === undefined) delete process.env[ENV];
+      else process.env[ENV] = original;
+      vi.resetModules();
+    }
+  });
+
+  it("warns and defaults for non-safe-integer, non-positive, or over 1 GiB", async () => {
+    const original = process.env[ENV];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const bad of ["not-a-number", "0", "-1", "1.5", "Infinity", "1e300", "123456789012345678901", String(1024 * 1024 * 1024 + 1)]) {
+        process.env[ENV] = bad;
+        vi.resetModules();
+        const mod = await import("../../open-sse/utils/upstreamBodyLimit.js");
+        expect(mod.MAX_UPSTREAM_RESPONSE_BYTES, bad).toBe(64 * 1024 * 1024);
+      }
+      expect(warn).toHaveBeenCalledTimes(8);
+    } finally {
+      warn.mockRestore();
       if (original === undefined) delete process.env[ENV];
       else process.env[ENV] = original;
       vi.resetModules();

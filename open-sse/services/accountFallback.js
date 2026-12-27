@@ -1,4 +1,5 @@
 import { ERROR_RULES, BACKOFF_CONFIG, TRANSIENT_COOLDOWN_MS } from "../config/errorConfig.js";
+import { UPSTREAM_BODY_TOO_LARGE_CODE } from "../utils/upstreamBodyLimit.js";
 
 /**
  * Calculate exponential backoff cooldown for rate limits (429)
@@ -26,7 +27,14 @@ export function getQuotaCooldown(backoffLevel = 0) {
  * validation 400 means the credential is healthy but this member cannot serve
  * this request, so combo rotation must still try the next member.
  */
-export function checkFallbackError(status, errorText, backoffLevel = 0, provider = null) {
+export function checkFallbackError(status, errorText, backoffLevel = 0, provider = null, requestErrorCode = null) {
+  // Structured marker only. A body-too-large result is a property of this
+  // request/upstream response, not the credential; never classify from the
+  // error text, because an upstream error body can contain any phrase.
+  if (requestErrorCode === UPSTREAM_BODY_TOO_LARGE_CODE) {
+    return { shouldFallback: false, cooldownMs: 0, requestScoped: true };
+  }
+
   const lowerError = errorText
     ? (typeof errorText === "string" ? errorText : JSON.stringify(errorText)).toLowerCase()
     : "";
@@ -35,9 +43,6 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
     if (rule.provider && rule.provider !== provider) continue;
     // Text-based rule: match substring in error message
     if (rule.text && lowerError && lowerError.includes(rule.text)) {
-      if (rule.requestScoped) {
-        return { shouldFallback: false, cooldownMs: 0, requestScoped: true };
-      }
       if (rule.backoff) {
         const newLevel = Math.min(backoffLevel + 1, BACKOFF_CONFIG.maxLevel);
         return { shouldFallback: true, cooldownMs: getQuotaCooldown(newLevel), newBackoffLevel: newLevel };
