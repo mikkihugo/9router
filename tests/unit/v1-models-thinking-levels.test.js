@@ -41,3 +41,15 @@ describe("/v1/models thinking_levels", () => {
     }
   });
 });
+
+it("publishes the selected provider levels through nested fallback discovery", async () => {
+  const direct = await listFor("claude", "claude-haiku-5-5");
+  db.getCombos.mockResolvedValueOnce([
+    { name: "inner", models: [direct.id] },
+    { name: "outer", models: ["inner", direct.id] },
+    { name: "search", kind: "webSearch", models: [direct.id] },
+  ]);
+  const rows = await buildModelsList(["llm", "webSearch"]);
+  expect(rows.find(m => m.id === "outer").thinking_levels).toEqual(direct.thinking_levels);
+  expect(rows.find(m => m.id === "search")).not.toHaveProperty("reasoning_efforts");
+});

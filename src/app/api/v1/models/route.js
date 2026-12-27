@@ -503,6 +503,7 @@ export async function buildModelsList(kindFilter, options = {}) {
     }
   }
 
+  const nonChat = new WeakSet();
   const models = [];
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
@@ -532,6 +533,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
     }
+    if (combo.kind && combo.kind !== LLM_KIND) nonChat.add(entry);
     models.push(entry);
   }
 
@@ -549,6 +551,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           owned_by: alias,
           capabilities: getCapabilitiesForModel(alias, model.id),
         });
+        if (modelKind(model) !== LLM_KIND) nonChat.add(models.at(-1));
       }
     }
 
@@ -770,6 +773,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           const thinkingLevels = getThinkingLevels(providerId, modelId, staticCaps);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
+        if (kind !== LLM_KIND && !allowAsLlm) nonChat.add(model);
         models.push(model);
       }
 
@@ -813,7 +817,7 @@ export async function buildModelsList(kindFilter, options = {}) {
     if (!caps) return null;
     const levels = row?.thinking_levels ?? caps.thinkingLevels ?? getThinkingLevels(provider, model, caps);
     return { ...caps, thinkingLevels: levels || [] };
-  });
+  }, nonChat);
 }
 
 /**

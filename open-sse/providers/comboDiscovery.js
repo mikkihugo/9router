@@ -34,10 +34,10 @@ function advertise(row, caps) {
 
 // Work on response copies so an account-specific result never becomes
 // part of a shared combo cache. No changes to visibility or routing.
-export function describeChatModels(rows, combos, lookup) {
+export function describeChatModels(rows, combos, lookup, nonChat = new WeakSet()) {
   const profiles = new Map();
   const result = rows.map(row => {
-    if (row.kind || row.owned_by === "combo" || !row.capabilities) return row;
+    if (nonChat.has(row) || row.kind || row.owned_by === "combo" || !row.capabilities) return row;
     const profile = lookup(row.id, row);
     if (!profile) return row;
     profiles.set(row.id, profile);
@@ -69,7 +69,7 @@ export function describeChatModels(rows, combos, lookup) {
   }
 
   return result.map(row => {
-    if (row.kind || row.owned_by !== "combo") return row;
+    if (nonChat.has(row) || row.kind || row.owned_by !== "combo") return row;
     const caps = resolve(row.id);
     const copy = { ...row, capabilities: caps || {} };
     delete copy.context_length;
