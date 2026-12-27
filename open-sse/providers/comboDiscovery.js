@@ -27,7 +27,7 @@ function intersect(members) {
 function advertise(row, caps) {
   const levels = caps.reasoning ? caps.thinkingLevels || [] : [];
   row.supports_reasoning = !!caps.reasoning;
-  row.reasoning_efforts = levels.filter(level => level !== "off" && level !== "on");
+  row.reasoning_efforts = levels.filter(level => ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(level));
   if (levels.length) row.thinking_levels = levels;
   else delete row.thinking_levels;
 }
