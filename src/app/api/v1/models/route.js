@@ -27,6 +27,7 @@ import { installCodeBuddyMetadataSource } from "open-sse/providers/codebuddyMeta
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
+import { describeChatModels } from "open-sse/providers/comboDiscovery.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 
@@ -801,7 +802,18 @@ export async function buildModelsList(kindFilter, options = {}) {
     dedupedModels.push(model);
   }
 
-  return dedupedModels;
+  if (!kindFilter.includes(LLM_KIND)) return dedupedModels;
+  return describeChatModels(dedupedModels, combosByName, (id, row) => {
+    const slash = id.indexOf("/");
+    if (slash < 1) return null;
+    const alias = id.slice(0, slash);
+    const provider = ALIAS_TO_PROVIDER_ID[alias] || alias;
+    const model = id.slice(slash + 1);
+    const caps = row?.capabilities || comboSeatCapabilities(id);
+    if (!caps) return null;
+    const levels = row?.thinking_levels ?? caps.thinkingLevels ?? getThinkingLevels(provider, model, caps);
+    return { ...caps, thinkingLevels: levels || [] };
+  });
 }
 
 /**
