@@ -491,6 +491,15 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
     cfg = intent || extractThinking(body);
     if (!cfg) return body;
   }
+  // Ollama uses a boolean or a supported named level on /api/chat.
+  // Never send a guessed OpenAI effort tier to an Ollama model.
+  if (targetFormat === "ollama") {
+    stripAll(body);
+    body.think = cfg.mode === "none" ? false
+      : cfg.mode === "level" && caps.thinkingLevels?.includes(cfg.level) ? cfg.level
+      : true;
+    return body;
+  }
   const fmt = resolveFormat(targetFormat, cleanModel, provider);
   // Anthropic's `display` (summarized | omitted) decides whether thinking text
   // comes back at all; keep what the client asked for instead of resetting it.
