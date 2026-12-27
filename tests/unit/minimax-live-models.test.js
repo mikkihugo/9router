@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe("MiniMax live discovery", () => {
-  it("merges both authenticated catalogs, deduplicates, and preserves non-chat models", async () => {
+  it("merges both authenticated catalogs without adding unlisted models", async () => {
     const fetchImpl = vi.fn(async (url) => Response.json({
       data: url === OPENAI
         ? [{ id: "MiniMax-M3.1-Flash" }, { id: "MiniMax-OpenAI-Only" }, { id: null }]
@@ -41,12 +41,25 @@ describe("MiniMax live discovery", () => {
     expect(result.models.filter(({ id }) => id === "MiniMax-M3.1-Flash")).toEqual([
       { id: "MiniMax-M3.1-Flash", name: "M3.1 Flash" },
     ]);
-    expect(result.models.map(({ id }) => id)).toEqual(expect.arrayContaining([
-      "MiniMax-OpenAI-Only", "MiniMax-Messages-Only", "speech-2.8-hd",
-    ]));
+    expect(result.models.map(({ id }) => id)).toEqual([
+      "MiniMax-M3.1-Flash", "MiniMax-OpenAI-Only", "MiniMax-Messages-Only",
+    ]);
     expect(JSON.stringify(result)).not.toContain(conn.apiKey);
     await resolveMiniMaxModels(conn, fetchImpl);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts an empty successful list and drops IDs from that protocol", async () => {
+    const conn = connection("removed");
+    await resolveMiniMaxModels(conn, async (url) => Response.json({
+      data: [{ id: url === OPENAI ? "MiniMax-Old" : "MiniMax-Keep" }],
+    }));
+    const result = await resolveMiniMaxModels(conn, async (url) => Response.json({
+      data: url === OPENAI ? [] : [{ id: "MiniMax-Keep", display_name: "New name" }],
+    }), true);
+    expect(result).toEqual({ models: [{ id: "MiniMax-Keep", name: "New name" }] });
+    const empty = await resolveMiniMaxModels(conn, async () => Response.json({ data: [] }), true);
+    expect(empty).toEqual({ models: [] });
   });
 
   it("keeps the previous protocol list if only that endpoint fails on refresh", async () => {
@@ -64,17 +77,22 @@ describe("MiniMax live discovery", () => {
   });
 
   it("publishes live IDs in both route lists and honors the explicit gateway model selection", async () => {
-    db.connection = connection("routes");
-    vi.stubGlobal("fetch", async () => Response.json({ data: [{ id: "MiniMax-Newly-Listed" }] }));
-    const gateway = await buildModelsList(["llm"]);
-    expect(gateway.some(({ id }) => id === "minimax/MiniMax-Newly-Listed")).toBe(true);
-    const req = new Request("http://localhost/api/providers/routes/models");
-    const reply = await getDashboardModels(req, { params: Promise.resolve({ id: "routes" }) });
-    expect(reply.status).toBe(200);
-    expect((await reply.json()).models.some(({ id }) => id === "MiniMax-Newly-Listed")).toBe(true);
-    db.connection.providerSpecificData = { enabledModels: ["MiniMax-M4"] };
-    const restricted = await buildModelsList(["llm"]);
-    expect(restricted.some(({ id }) => id === "minimax/MiniMax-Newly-Listed")).toBe(false);
+    const { createProviderConnection, deleteProviderConnection } = await import("@/lib/db/repos/connectionsRepo.js");
+    db.connection = await createProviderConnection({ ...connection("routes"), name: "Catalog fixture", authType: "apikey" });
+    try {
+      vi.stubGlobal("fetch", async () => Response.json({ data: [{ id: "MiniMax-Newly-Listed" }] }));
+      const gateway = await buildModelsList(["llm"]);
+      expect(gateway.some(({ id }) => id === "minimax/MiniMax-Newly-Listed")).toBe(true);
+      const req = new Request(`http://localhost/api/providers/${db.connection.id}/models`);
+      const reply = await getDashboardModels(req, { params: Promise.resolve({ id: db.connection.id }) });
+      expect(reply.status).toBe(200);
+      expect((await reply.json()).models.some(({ id }) => id === "MiniMax-Newly-Listed")).toBe(true);
+      db.connection.providerSpecificData = { enabledModels: ["MiniMax-M4"] };
+      const restricted = await buildModelsList(["llm"]);
+      expect(restricted.some(({ id }) => id === "minimax/MiniMax-Newly-Listed")).toBe(false);
+    } finally {
+      await deleteProviderConnection(db.connection.id);
+    }
   });
 
   it("falls back to the static list when both endpoints fail on first use", async () => {
