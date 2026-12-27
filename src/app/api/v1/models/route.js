@@ -1,3 +1,4 @@
+import { chatComboMetadata } from "@/lib/db/repos/comboMetadata.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
@@ -418,21 +419,15 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
   };
 }
 
-/**
- * Build OpenAI-format models list filtered by service kinds.
- * @param {string[]} kindFilter - List of service kinds to include (e.g. ["llm"], ["webSearch","webFetch"]).
- */
-export async function buildModelsList(kindFilter, options = {}) {
-  // When this header is present, the /v1/models request came from another
-  // 9router instance's fetchCompatibleModelIds — skip dynamic fetch to break
-  // cross-instance recursive loops.
-  let combos = [];
-  try {
-    combos = await getCombos();
-  } catch (e) {
-    console.log("Could not fetch combos");
-  }
+function comboMemberInputs(seat) {
+  const slash = seat.indexOf("/");
+  const local = slash < 0
+    ? getCapabilitiesForModel(null, seat)
+    : getCapabilitiesForModel(seat.slice(0, slash), seat.slice(slash + 1));
+  return [local, comboSeatCapabilities(seat)];
+}
 
+function buildComboEntries(combos, kindFilter) {
   const models = [];
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
@@ -465,9 +460,31 @@ export async function buildModelsList(kindFilter, options = {}) {
     models.push(entry);
   }
 
+  return models;
+}
+
+/**
+ * Build OpenAI-format models list filtered by service kinds.
+ * @param {string[]} kindFilter - List of service kinds to include (e.g. ["llm"], ["webSearch","webFetch"]).
+ */
+export async function buildModelsList(kindFilter, options = {}) {
+  let combos = [];
+  try {
+    combos = await getCombos();
+  } catch (e) {
+    console.log("Could not fetch combos");
+  }
+
+  const build = () => buildComboEntries(combos, kindFilter);
+  const models = kindFilter.length === 1 && kindFilter[0] === LLM_KIND
+    ? await chatComboMetadata(combos, comboMemberInputs, build)
+    : build();
   // Ollama probes every listed model. Avoid provider discovery on each combo lookup.
   if (options.combosOnly === true) return dedupeModels(models);
 
+  // When this header is present, the /v1/models request came from another
+  // 9router instance's fetchCompatibleModelIds — skip dynamic fetch to break
+  // cross-instance recursive loops.
   const skipDynamicFetch = options.skipDynamicFetch === true;
   let connections = [];
   try {
