@@ -1,3 +1,4 @@
+import { modelFacts } from "open-sse/providers/modelFacts.js";
 // Daily refresh of model capabilities and list prices from models.dev.
 //
 // Downloads the catalog, keeps only what differs from the hand-written tables,
@@ -124,6 +125,9 @@ export function build(catalog, entries) {
   // "free" and "efficient" are router modes in one catalog and model names in
   // another, so a router mode inherited a stranger's vision.
   const models = {};
+  // Keep the full provider model ID, including any vendor prefix. Short
+  // names collide on aggregators. Canonical IDs are attribution, not routes.
+  const facts = {};
   // Prices are the gateway's own list price, so like limits they are keyed by
   // provider + model, filed under every local id the upstream provider backs.
   const prices = {};
@@ -133,6 +137,12 @@ export function build(catalog, entries) {
     const seen = new Set();
     for (const [modelId, model] of Object.entries(provider?.models || {})) {
       const id = baseId(modelId);
+      const metadata = modelFacts(model);
+      if (Object.keys(metadata).length) {
+        for (const local of new Set([...locals, providerId])) {
+          facts[local + ":" + modelId] = metadata;
+        }
+      }
       modelsById[id] = model;
       // A custom gateway can use this catalog ID as its public prefix even
       // though it has no built-in registry entry to compute a delta against.
@@ -207,7 +217,15 @@ export function build(catalog, entries) {
     if (Object.keys(limits).length) (providers.minimax || (providers.minimax = {}))[id] = limits;
   }
 
-  return { models, providers, prices };
+  // Kimi serves both Moonshot API and Code subscriptions. Only fill
+  // missing exact Code IDs, never redirect the platform catalog or pricing.
+  for (const [provider, plan] of [["kimi", "kimi-code-plan-global"], ["kimi-cn", "kimi-code-plan-cn"]]) {
+    for (const id of Object.keys(catalog[plan]?.models || {})) {
+      const row = facts[plan + ":" + id];
+      if (row && !catalog[PROVIDER_ALIASES[provider]]?.models?.[id]) facts[provider + ":" + id] ??= row;
+    }
+  }
+  return { models, providers, prices, facts };
 }
 
 // Snapshot every registered model with the capabilities the hand-written tables
@@ -259,8 +277,8 @@ export async function syncModelCatalog() {
       const catalog = await response.json();
       const etag = response.headers.get("etag") || null;
       const entries = await collectEntries();
-      const { models, providers, prices } = build(catalog, entries);
-      const serialized = JSON.stringify({ v: CATALOG_VERSION, etag, syncedAt: Date.now(), models, providers, prices });
+      const { models, providers, prices, facts } = build(catalog, entries);
+      const serialized = JSON.stringify({ v: CATALOG_VERSION, etag, syncedAt: Date.now(), models, providers, prices, facts });
 
       writeAtomic(CATALOG_FILE, serialized);
       writeAtomic(CATALOG_RAW_FILE, JSON.stringify(slim(catalog)));

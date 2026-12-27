@@ -287,6 +287,9 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       let fallback = "high";
       if (level === "minimal") fallback = "low";
       if (level === "xhigh" || level === "max" || level === "ultra") fallback = supportedLevels.at(-1);
+      if (!supportedLevels.includes(fallback)) {
+        fallback = supportedLevels.find(value => value !== "none") ?? fallback;
+      }
       eff = { mode: "level", level: fallback };
     }
   }
@@ -486,7 +489,14 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   let cfg = override || intent || extractThinking(body);
   if (!cfg) return body;
 
-  const supportedLevels = getThinkingLevels(provider, cleanModel);
+  // A reasoning model may expose no adjustable control. Do not invent
+  // effort for it. Budget and toggle models still use their native adapters.
+  if (caps.thinkingLevels?.length === 0 && caps.thinkingBudget === false &&
+      caps.thinkingCanDisable === false) {
+    stripAll(body);
+    return body;
+  }
+  const supportedLevels = getThinkingLevels(provider, cleanModel, caps);
   if (override?.level === CODEX_PERSISTENT.level && !supportedLevels?.includes(override.level)) {
     cfg = intent || extractThinking(body);
     if (!cfg) return body;

@@ -1,3 +1,4 @@
+import { mergeFacts } from "./modelFacts.js";
 // Model capabilities — what each model can read/do beyond plain text.
 //
 // Fallback order (first match wins), result merged over DEFAULT_CAPABILITIES:
@@ -1166,6 +1167,22 @@ function isCommandCodeTextOnly(model) {
   return false;
 }
 export function getCapabilitiesForModel(provider, model, catalogProvider = provider) {
+  const base = resolveBaseCapabilities(provider, model, catalogProvider);
+  if (!model) return base;
+  const facts = getCatalogSource()?.getFacts?.(catalogProvider, model);
+  if (!facts) return base;
+  const specific = PROVIDER_CAPABILITIES[provider];
+  const pinned = specific?.[model] || specific?.[model.split("/").pop()];
+  const remote = getRemoteCaps(provider, catalogProvider, model);
+  const declared = declaredCapsFor(provider, catalogProvider, model);
+  const result = mergeFacts(base, { ...facts, ...pinned, ...remote, ...declared });
+  if (result.reasoning && !result.thinkingFormat && ["kimi", "kimi-cn"].includes(provider)) {
+    result.thinkingFormat = "kimi";
+  }
+  return result;
+}
+
+function resolveBaseCapabilities(provider, model, catalogProvider) {
   if (!model) return { ...DEFAULT_CAPABILITIES };
 
   // Canonical exact lookup strips vendor prefix: "anthropic/claude-opus-4.7" -> "claude-opus-4.7".

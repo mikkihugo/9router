@@ -3,7 +3,7 @@
 // The file is the source of truth; the only thing held in memory is a parsed
 // copy dropped as soon as the file's mtime changes. getCapabilitiesForModel is
 // synchronous and runs per request, so the hot path is one stat (~1us) and the
-// parse (~0.1ms on a ~18KB file) only reruns after a sync.
+// parse only reruns after a sync.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -14,8 +14,8 @@ export const CATALOG_FILE = path.join(DATA_DIR, "model-catalog.json");
 export const CATALOG_RAW_FILE = path.join(DATA_DIR, "model-catalog-raw.json");
 
 // Older versions are rebuilt even when the upstream ETag is unchanged; v3 also
-// carries the per-provider list prices read by pricingRepo.
-export const CATALOG_VERSION = 3;
+// carries per-provider prices. v4 adds exact-ID model metadata.
+export const CATALOG_VERSION = 4;
 
 const EMPTY = { models: {}, providers: {}, prices: {} };
 const STAT_TTL_MS = 5000;
@@ -49,7 +49,7 @@ function load() {
   cachedMtime = mtime;
   try {
     const parsed = JSON.parse(fs.readFileSync(CATALOG_FILE, "utf8"));
-    cache = { models: parsed?.models || {}, providers: parsed?.providers || {}, prices: parsed?.prices || {} };
+    cache = { facts: parsed?.facts || {}, models: parsed?.models || {}, providers: parsed?.providers || {}, prices: parsed?.prices || {} };
   } catch {
     cache = EMPTY;
   }
@@ -92,5 +92,9 @@ export function invalidateCatalog() {
 // too, so it cannot import this file directly — the server pushes it in.
 export async function installCatalogSource() {
   const { setCatalogSource } = await import("./capabilities.js");
-  setCatalogSource({ getModalities: getCatalogModalities, getLimits: getCatalogLimits });
+  setCatalogSource({
+    getFacts: (provider, model) => load().facts?.[provider + ":" + model] ?? null,
+    getModalities: getCatalogModalities,
+    getLimits: getCatalogLimits,
+  });
 }
