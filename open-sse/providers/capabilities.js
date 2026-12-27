@@ -1055,7 +1055,7 @@ function getProviderCapsSource() {
   return globalThis.__9rProviderCapsSource || null;
 }
 
-function declaredCapsFor(provider, catalogProvider, model) {
+export function declaredCapsFor(provider, catalogProvider, model) {
   const source = getCustomCapsSource();
   if (!source) return null;
   const direct = source.getDeclaredCaps(provider, model);

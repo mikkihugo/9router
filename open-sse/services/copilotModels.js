@@ -1,3 +1,4 @@
+import { liveModelFacts } from "../providers/liveModelFacts.js";
 /**
  * GitHub Copilot model catalog fetcher.
  *
@@ -73,7 +74,8 @@ function expandCatalog(raw) {
     const id = m.id;
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    models.push({ id, name: m.name || id });
+    const reported = liveModelFacts(m);
+    models.push({ id, name: m.name || id, ...(Object.keys(reported).length ? { reported } : {}) });
   }
   return models;
 }

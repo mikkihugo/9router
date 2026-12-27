@@ -1,5 +1,5 @@
 // Route-level acceptance for CommandCode live-model discovery:
-//   GET /api/providers/[connectionId]/models  →  vendor catalog  →  UI rows
+//   POST /api/providers/[connectionId]/models  →  vendor catalog  →  UI rows
 // The catalog URL is public, but the route still requires a seeded connection.
 // Self-isolating: DATA_DIR points at a temp dir so seeding never touches ~/.9router.
 import fs from "node:fs";
@@ -64,13 +64,19 @@ afterEach(() => {
 
 // Imports must be dynamic so DATA_DIR is set before the DB layer loads.
 const originalDataDir = process.env.DATA_DIR;
-let GET;
+// Each case tests a cold refresh. A GET can legitimately serve the prior
+// case's provider-wide snapshot without ever calling this case's fetch stub.
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...await importOriginal(),
+  readProviderCatalogs: async () => new Map(),
+}));
+let POST;
 let createProviderConnection;
 
 beforeAll(async () => {
   process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "9router-commandcode-live-"));
   vi.resetModules();
-  ({ GET } = await import("@/app/api/providers/[id]/models/route.js"));
+  ({ POST } = await import("@/app/api/providers/[id]/models/route.js"));
   ({ createProviderConnection } = await import("@/models/index.js"));
 });
 
@@ -96,8 +102,8 @@ async function seedCommandCode(n) {
 }
 
 async function getModels(connectionId) {
-  const req = new Request(`http://localhost/api/providers/${connectionId}/models`);
-  return GET(req, { params: Promise.resolve({ id: connectionId }) });
+  const req = new Request(`http://localhost/api/providers/${connectionId}/models`, { method: "POST" });
+  return POST(req, { params: Promise.resolve({ id: connectionId }) });
 }
 
 describe("CommandCode catalog — live models reach the dashboard", () => {

@@ -1,3 +1,4 @@
+import { liveModelFacts } from "open-sse/providers/liveModelFacts.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
@@ -26,7 +27,7 @@ import { resolveCodeBuddyModels } from "open-sse/services/codebuddyModels.js";
 import { installCodeBuddyMetadataSource } from "open-sse/providers/codebuddyMetadataOverride.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
-import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
+import { declaredCapsFor, capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 
@@ -626,6 +627,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const scheduled = globalThis.__routerModelSync && supportsLiveCatalog(conn);
       const liveResolver = scheduled ? null : LIVE_MODEL_RESOLVERS[providerId];
       const saved = savedModels[providerId];
+      if (saved?.length) liveById = new Map(saved.map(row => [row.id, row]));
       if ((saved?.length || liveResolver) && !hasExplicitEnabledModels) {
         try {
           const live = saved?.length ? { models: saved } : await liveResolver(conn);
@@ -727,21 +729,23 @@ export async function buildModelsList(kindFilter, options = {}) {
         // pattern-matched capabilities the dashboard uses (useModelCaps.js) so
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveModel = liveById.get(modelId);
-        const liveCaps = Array.isArray(liveModel?.capabilities) ? null : liveModel?.capabilities;
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        let staticCaps = null;
-        if (!liveCaps && !serviceCaps && kind === LLM_KIND) {
-          staticCaps = getCapabilitiesForModel(providerId, modelId, catalogProvider);
-        }
-        const caps = liveCaps || serviceCaps || staticCaps;
-        if (caps) {
-          model.capabilities = liveModel && kind === LLM_KIND ? {
-            ...caps,
-            ...(Number.isFinite(liveModel.contextLength) && { contextWindow: liveModel.contextLength }),
-            ...(Number.isFinite(liveModel.maxOutputTokens) && { maxOutput: liveModel.maxOutputTokens }),
-            ...(typeof liveModel.isVL === "boolean" && { vision: liveModel.isVL }),
-            ...(typeof liveModel.isReasoning === "boolean" && { reasoning: liveModel.isReasoning }),
-          } : caps;
+        if (kind === LLM_KIND || allowAsLlm) {
+          const staticCaps = getCapabilitiesForModel(providerId, modelId, catalogProvider);
+          const reported = liveModel?.reported ?? (liveModel ? liveModelFacts(liveModel) : {});
+          const declared = declaredCapsFor(providerId, catalogProvider, modelId);
+          const caps = { ...staticCaps, ...serviceCaps, ...reported, ...declared };
+          if (caps.thinkingCanDisable === false && caps.thinkingLevels?.includes("none")) {
+            caps.thinkingLevels = caps.thinkingLevels.filter(level => level !== "none");
+          }
+          if (!caps.reasoning) {
+            delete caps.thinkingLevels;
+            delete caps.thinkingRange;
+          }
+          model.capabilities = caps;
+        } else {
+          const liveCaps = Array.isArray(liveModel?.capabilities) ? null : liveModel?.capabilities;
+          if (liveCaps || serviceCaps) model.capabilities = liveCaps || serviceCaps;
         }
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
@@ -751,22 +755,16 @@ export async function buildModelsList(kindFilter, options = {}) {
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
-          let contextWindow = model.capabilities?.contextWindow;
-          let maxOutput = model.capabilities?.maxOutput;
-          // Live-catalog and service-kind capabilities are usually partial
-          // (often just { tools: true }), so fill the gaps from the static
-          // table rather than emitting null and leaving clients to guess.
-          if ((!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) && !staticCaps) {
-            staticCaps = getCapabilitiesForModel(providerId, modelId, catalogProvider);
-            if (!Number.isFinite(contextWindow)) contextWindow = staticCaps.contextWindow;
-            if (!Number.isFinite(maxOutput)) maxOutput = staticCaps.maxOutput;
-          }
+          const contextWindow = model.capabilities?.contextWindow;
+          const maxOutput = model.capabilities?.maxOutput;
           if (Number.isFinite(contextWindow)) model.context_length = contextWindow;
           if (Number.isFinite(maxOutput)) model.max_completion_tokens = maxOutput;
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
-          const thinkingLevels = getThinkingLevels(providerId, modelId, staticCaps);
+          const thinkingLevels = model.capabilities?.reasoning
+            ? model.capabilities.thinkingLevels ?? getThinkingLevels(providerId, modelId, model.capabilities)
+            : null;
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
         models.push(model);

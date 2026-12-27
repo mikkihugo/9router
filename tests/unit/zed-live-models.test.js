@@ -1,5 +1,5 @@
 // Route-level acceptance for the Zed live-model wiring:
-//   GET /api/providers/[connectionId]/models  →  resolveZedModels  →  UI rows
+//   POST /api/providers/[connectionId]/models  →  resolveZedModels  →  UI rows
 // Self-isolating: DATA_DIR points at a temp dir so seeding never touches ~/.9router.
 import fs from "node:fs";
 import os from "node:os";
@@ -75,13 +75,19 @@ afterEach(() => {
 
 // Imports must be dynamic so DATA_DIR is set before the DB layer loads.
 const originalDataDir = process.env.DATA_DIR;
-let GET;
+// Each case tests a cold refresh. A GET can legitimately serve the prior
+// case's provider-wide snapshot without ever calling this case's fetch stub.
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...await importOriginal(),
+  readProviderCatalogs: async () => new Map(),
+}));
+let POST;
 let createProviderConnection;
 
 beforeAll(async () => {
   process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "9router-zed-live-"));
   vi.resetModules();
-  ({ GET } = await import("@/app/api/providers/[id]/models/route.js"));
+  ({ POST } = await import("@/app/api/providers/[id]/models/route.js"));
   ({ createProviderConnection } = await import("@/models/index.js"));
 });
 
@@ -103,8 +109,8 @@ async function seedZed(n) {
 }
 
 async function getModels(connectionId) {
-  const req = new Request(`http://localhost/api/providers/${connectionId}/models`);
-  return GET(req, { params: Promise.resolve({ id: connectionId }) });
+  const req = new Request(`http://localhost/api/providers/${connectionId}/models`, { method: "POST" });
+  return POST(req, { params: Promise.resolve({ id: connectionId }) });
 }
 
 describe("criterion 1+2 — active connection + live catalog → models with metadata", () => {

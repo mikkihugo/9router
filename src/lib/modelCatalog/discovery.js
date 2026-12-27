@@ -1,3 +1,4 @@
+import { liveModelFacts } from "open-sse/providers/liveModelFacts.js";
 import { REGISTRY_MODEL_ENDPOINTS } from "@/shared/utils/selectableModels";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { FILTERS } from "@/app/api/providers/suggested-models/filters.js";
@@ -44,16 +45,19 @@ export const withModelCapabilities = (provider, models) => {
     if (!id) return model;
 
     const caps = getCapabilitiesForModel(provider, id);
-    const levels = getThinkingLevels(provider, id);
+    const reported = model.reported || liveModelFacts(model);
+    const levels = reported.reasoning === false ? [] : reported.thinkingLevels ?? getThinkingLevels(provider, id);
 
     return {
       ...model,
-      contextLength: model.contextLength ?? caps.contextWindow,
+      ...(reported.maxOutput !== undefined ? { maxOutputTokens: reported.maxOutput } : {}),
+      ...(reported.tools !== undefined ? { supportsTools: reported.tools } : {}),
+      contextLength: reported.contextWindow ?? model.contextLength ?? caps.contextWindow,
       // MiniMax advertises its own output limit per model; without it the
       // generic rule hides the value the catalogue reports.
       ...(provider === "minimax" ? { maxOutputTokens: model.maxOutputTokens ?? caps.maxOutput } : {}),
-      isVL: model.isVL ?? caps.vision,
-      isReasoning: model.isReasoning ?? caps.reasoning,
+      isVL: reported.vision ?? model.isVL ?? caps.vision,
+      isReasoning: reported.reasoning ?? model.isReasoning ?? caps.reasoning,
       ...(Array.isArray(levels) && levels.length > 0 ? { thinking_levels: levels } : {}),
     };
   });
@@ -460,7 +464,7 @@ const PROVIDER_MODELS_CONFIG = {
             supportsDisablingThinking: m.supportsDisablingThinking,
             supportsFastMode: m.supportsFastMode,
             supportsServerSideCompaction: m.supportsServerSideCompaction,
-            supportedEffortLevels: m.supportedEffortLevels || [],
+            supportedEffortLevels: m.supportedEffortLevels,
             supportsStreamingTools: m.supportsStreamingTools,
             supportsParallelToolCalls: m.supportsParallelToolCalls,
           }));
@@ -623,7 +627,7 @@ function nonChatKind(model, id) {
   return null;
 }
 
-function normalizeCatalog(provider, rows) {
+export function normalizeCatalog(provider, rows) {
   const known = new Map(getModelsByProviderId(provider).map((m) => [m.id, m]));
   const models = new Map();
   for (const row of rows) {
@@ -658,6 +662,9 @@ function normalizeCatalog(provider, rows) {
     if (typeof model.isReasoning !== "boolean") delete model.isReasoning;
     if (!Number.isFinite(model.contextLength) || model.contextLength <= 0) delete model.contextLength;
     if (!Number.isFinite(model.maxOutputTokens) || model.maxOutputTokens <= 0) delete model.maxOutputTokens;
+    // Persist the sparse upstream fields separately. The presentation
+    // defaults added below must never become provider facts on the next read.
+    model.reported = provider === "github" && m.reported ? m.reported : liveModelFacts(m);
     models.set(id, model);
   }
   return withModelCapabilities(provider, [...models.values()]);
