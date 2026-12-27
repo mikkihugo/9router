@@ -10,6 +10,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 it.each([
   ["openai", (models) => ({ data: models })],
+  ["longcat", (models) => ({ data: models })],
+  ["agnes", (models) => ({ data: models })],
   ["minimax-code-global", (models) => ([{
     providers: [{
       providerId: "minimax",
