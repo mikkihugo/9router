@@ -1,11 +1,7 @@
 import { buildClineHeaders } from "../shared/clineAuth.js";
 
-const CLINEPASS_MODELS_ENDPOINT = "https://api.cline.bot/api/v1/models";
-// Cline's free tier is published here, not in /api/v1/models: the catalog
-// endpoint carries no `cline-free/*` ids at all. Cline's own SDK calls this
-// feed unauthenticated (sdk/packages/core/src/services/llms/cline-recommended-models.ts),
-// so no Authorization header is sent — adding one would only make the request
-// fail on a header the endpoint ignores.
+const CLINE_MODELS_ENDPOINT = "https://api.cline.bot/api/v1/models";
+// Cline publishes its free and subscription tiers in the recommended-models feed.
 const CLINE_RECOMMENDED_MODELS_ENDPOINT = "https://api.cline.bot/api/v1/ai/cline/recommended-models";
 const FETCH_TIMEOUT_MS = 5000;
 
@@ -39,7 +35,7 @@ async function fetchClineRawModels(credentials) {
   try {
     const headers = buildModelListHeaders(token, isApiKey);
 
-    const response = await fetch(CLINEPASS_MODELS_ENDPOINT, {
+    const response = await fetch(CLINE_MODELS_ENDPOINT, {
       method: "GET",
       headers,
       signal: controller.signal,
@@ -57,35 +53,17 @@ async function fetchClineRawModels(credentials) {
   }
 }
 
-/**
- * Fetch ClinePass live model catalog from Cline's /models endpoint.
- * Returns only models with the cline-pass/ prefix.
- *
- * @param {object} credentials - Connection credentials ({ accessToken, apiKey })
- * @returns {Promise<{ models: { id: string, name: string }[] } | null>}
- */
 export async function resolveClinepassModels(credentials) {
-  const rawList = await fetchClineRawModels(credentials);
-  if (!rawList) return null;
+  if (!credentials?.accessToken && !credentials?.apiKey) return null;
+  const rows = (await fetchClineRecommendedModels())?.clinePass;
+  if (!Array.isArray(rows)) return null;
 
-  const models = rawList
-    .filter((m) => typeof m?.id === "string" && m.id.startsWith("cline-pass/"))
-    .map((m) => ({
-      id: m.id,
-      name: m.name || m.id,
-    }));
-
-  return models.length ? { models } : null;
+  const models = normalizeRecommendedModels(rows);
+  return rows.length && !models.length ? null : { models };
 }
 
-/**
- * Fetch Cline's recommended-models feed and return only its `free[]` tier.
- * Returns null on any failure — the free tier is additive, so a dead feed must
- * never take the /api/v1/models catalog down with it.
- * @param {{accessToken?: string, apiKey?: string}} credentials
- * @returns {Promise<{id: string, name: string}[] | null>}
- */
-async function fetchClineFreeTierModels() {
+// The recommended-models feed is public. Do not send account credentials.
+async function fetchClineRecommendedModels() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
@@ -97,19 +75,18 @@ async function fetchClineFreeTierModels() {
     });
 
     if (!response.ok) return null;
-
-    const json = await response.json();
-    const free = Array.isArray(json?.free) ? json.free : [];
-    if (!free.length) return null;
-
-    return free
-      .filter((m) => typeof m?.id === "string" && m.id.trim() !== "")
-      .map((m) => ({ id: m.id, name: m.name || m.id }));
+    return await response.json();
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function normalizeRecommendedModels(rows) {
+  return rows
+    .filter((model) => typeof model?.id === "string" && model.id.trim())
+    .map((model) => ({ id: model.id, name: model.name || model.id }));
 }
 
 /**
@@ -134,9 +111,10 @@ export async function resolveClineModels(credentials) {
   // Free tier: /api/v1/models lists no `cline-free/*` ids, so merge the feed's
   // free[] in. First writer wins on a shared id, keeping the catalog's entry
   // for anything the two sources agree on.
-  const freeTier = await fetchClineFreeTierModels();
+  const free = (await fetchClineRecommendedModels())?.free;
+  const freeTier = Array.isArray(free) ? normalizeRecommendedModels(free) : [];
   const byId = new Map(models.map((m) => [m.id, m]));
-  for (const m of freeTier || []) {
+  for (const m of freeTier) {
     if (!byId.has(m.id)) byId.set(m.id, m);
   }
   const merged = Array.from(byId.values());

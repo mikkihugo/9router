@@ -12,6 +12,7 @@ it.each([
   ["openai", (models) => ({ data: models })],
   ["longcat", (models) => ({ data: models })],
   ["agnes", (models) => ({ data: models })],
+  ["clinepass", (models) => ({ clinePass: models })],
   ["minimax-code-global", (models) => ([{
     providers: [{
       providerId: "minimax",
@@ -27,7 +28,10 @@ it.each([
   const { buildModelsList } = await import("@/app/api/v1/models/route.js");
 
   const alias = getProviderAlias(provider);
-  const connection = await createProviderConnection({ provider, authType: "apikey", name: "Test", apiKey: "fixture" });
+  const credentials = provider === "clinepass"
+    ? { authType: "oauth", accessToken: "fixture" }
+    : { authType: "apikey", apiKey: "fixture" };
+  const connection = await createProviderConnection({ provider, name: "Test", ...credentials });
   await addCustomModel({ providerAlias: alias, id: "custom-model", name: "Custom model" });
   const called = () => refresh(new Request("http://localhost", { method: "POST" }), {
     params: Promise.resolve({ id: connection.id }),

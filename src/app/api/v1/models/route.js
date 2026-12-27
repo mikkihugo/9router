@@ -193,11 +193,10 @@ const LIVE_MODEL_RESOLVERS = {
     return result?.models?.length ? { models: result.models } : null;
   },
   clinepass: async (conn) => {
-    const result = await resolveClinepassModels({
+    return resolveClinepassModels({
       accessToken: conn.accessToken,
       apiKey: conn.apiKey,
     });
-    return result?.models?.length ? { models: result.models } : null;
   },
   cline: async (conn) => {
     const result = await resolveClineModels({
@@ -633,7 +632,8 @@ export async function buildModelsList(kindFilter, options = {}) {
       if ((Array.isArray(saved) || liveResolver) && !hasExplicitEnabledModels) {
         try {
           const live = Array.isArray(saved) ? { models: saved } : await liveResolver(conn);
-          if (Array.isArray(saved) || live?.models?.length || (providerId === "minimax" && Array.isArray(live?.models) && !live.warning)) {
+          const allowsEmptyCatalog = providerId === "minimax" || providerId === "clinepass";
+          if (Array.isArray(saved) || live?.models?.length || (allowsEmptyCatalog && Array.isArray(live?.models) && !live.warning)) {
             rawModelIds = live.models.map((m) => m.id);
             liveModelKindById = new Map(
               live.models

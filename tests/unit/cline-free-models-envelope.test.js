@@ -243,19 +243,25 @@ describe("cline /api/v1/models aggregation (resolveClineModels vs resolveClinepa
     expect(ids).toContain("z-ai/deepseek-v4-flash");
   });
 
-  it("resolveClinepassModels returns only cline-pass/ models", async () => {
+  it("uses the ClinePass feed section without forwarding OAuth credentials", async () => {
     const { resolveClinepassModels } = await import("../../open-sse/services/clinepassModels.js");
     fetchMock.mockResolvedValue({
       ok: true,
-      json: async () => API_RESPONSE,
+      json: async () => ({
+        clinePass: [{ id: "cline-pass/glm-5.3", name: "GLM-5.3" }, { id: "future-model-id" }],
+        recommended: [{ id: "unrelated" }],
+      }),
     });
     const result = await resolveClinepassModels({ accessToken: "test-token" });
-    expect(result).not.toBeNull();
-    expect(result.models).toHaveLength(2);
-    const ids = result.models.map((m) => m.id);
-    expect(ids).toContain("cline-pass/deepseek-v4-flash");
-    expect(ids).toContain("cline-pass/glm-5.2");
-    expect(ids).not.toContain("z-ai/glm-5.3-flash");
+    expect(result.models).toEqual([
+      { id: "cline-pass/glm-5.3", name: "GLM-5.3" },
+      { id: "future-model-id", name: "future-model-id" },
+    ]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.cline.bot/api/v1/ai/cline/recommended-models",
+      expect.objectContaining({ headers: { Accept: "application/json" } }),
+    );
   });
 
   it("resolveClineModels unwraps {success,data} envelope", async () => {
