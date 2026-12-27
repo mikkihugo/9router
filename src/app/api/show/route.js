@@ -33,7 +33,7 @@ export async function POST(request) {
 
   try {
     // An expired or over-limit key gets the denial, not the catalog.
-    const listed = await listModelsForOllamaClient(request);
+    const listed = await listModelsForOllamaClient(request, { lookup: requestedName });
     if (listed.denied) return toOllamaErrorResponse(listed.denied);
     const entry = findModelEntry(listed.models, requestedName);
     if (!entry) return errorResponse(`model '${requestedName}' not found`, 404);
