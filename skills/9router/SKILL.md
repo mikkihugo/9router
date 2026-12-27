@@ -18,6 +18,12 @@ All requests: `${NINEROUTER_URL}/v1/...` with header `Authorization: Bearer ${NI
 
 Verify: `curl $NINEROUTER_URL/api/health` → `{"ok":true}`
 
+## Public tunnel endpoint
+
+In **Dashboard → Endpoint**, copy the public tunnel base URL. For automation, read `tunnel.publicUrl` from the local authenticated `GET /api/tunnel/status` response and append `/v1` for OpenAI-compatible clients. Use the origin without `/v1` for `NINEROUTER_URL`, since the requests in this skill add that path.
+
+The gateway persists a six-character `tunnel.shortId` and builds `https://r<shortId>.abc-tunnel.us`. The leading `r` is part of the hostname. `tunnel.tunnelUrl` is the current Cloudflare quick-tunnel origin and can change on restart. Use it for diagnostics. Keep the stable public URL in remote client configuration and verify it independently with an authenticated `GET /v1/models` before reporting it healthy.
+
 ## Discover models
 
 ```bash
