@@ -55,6 +55,7 @@ function searxngFetchMock() {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
   mocks.getSettings.mockImplementation(async () => ({ requireApiKey: false }));
   mocks.getCombos.mockImplementation(async () => []);
@@ -79,6 +80,21 @@ describe("GET /v1/search (SearXNG-compatible)", () => {
       { title: "Article A", url: "https://example.com/a", content: "Full text A", publishedDate: "2026-12-01" },
       { title: "Article B", url: "https://example.com/b", content: "Preview B", publishedDate: undefined },
     ]);
+  });
+
+  it("uses the deployment default only when the caller omits a provider", async () => {
+    vi.stubEnv("NINEROUTER_SEARCH_GET_PROVIDER", "unknown-configured-provider");
+    const fetchMock = searxngFetchMock();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await handleSearchGet(new Request("http://localhost:20128/v1/search?q=test"));
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("unknown-configured-provider");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const explicit = await handleSearchGet(new Request("http://localhost:20128/v1/search?q=test&provider=searxng"));
+    expect(explicit.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("asks the searxng upstream for JSON", async () => {
