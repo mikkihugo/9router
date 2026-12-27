@@ -16,7 +16,7 @@ async function fetchModels(url, headers, fetchImpl) {
     const { data } = await response.json();
     if (!Array.isArray(data)) return null;
     const models = data.filter((m) => typeof m?.id === "string" && m.id.trim());
-    return models.length ? models : null;
+    return data.length && !models.length ? null : models;
   } catch {
     return null;
   }
@@ -47,20 +47,23 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, forceR
       names.set(model.id, model.display_name || names.get(model.id) || model.id);
     }
 
-    // Keep statically declared service models and provide an offline fallback.
-    // The existing catalog layer fills context and output metadata.
-    const byId = new Map(minimaxProvider.models.map((model) => [model.id, model]));
+    // Registry rows can enrich live IDs but must not add models the account did not list.
+    const knownById = new Map(minimaxProvider.models.map((model) => [model.id, model]));
+    const byId = new Map();
     for (const [id, name] of names) {
-      const existing = byId.get(id);
+      const existing = knownById.get(id);
       byId.set(id, { ...existing, id, name: name === id ? existing?.name || id : name });
     }
-    const result = names.size ? { models: [...byId.values()] } : null;
+    const complete = openai !== null && anthropic !== null;
+    const result = lists.openai || lists.anthropic
+      ? { models: [...byId.values()], ...(complete ? {} : { warning: "MiniMax model discovery was incomplete." }) }
+      : null;
     cache.set(fingerprint, {
       result,
       lists,
       expiresAt: Date.now() + (openai && anthropic ? TTL_MS : 30_000),
     });
-    return forceRefresh && !openai && !anthropic ? null : result;
+    return result;
   })();
   if (cache.size >= MAX_ACCOUNTS && !previous) cache.delete(cache.keys().next().value);
   cache.set(fingerprint, { pending });

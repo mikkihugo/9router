@@ -12,7 +12,7 @@ import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { translate } from "@/i18n/runtime";
-import { mergeCatalogModels, supportsLiveCatalog } from "@/shared/utils/selectableModels";
+import { supportsLiveCatalog } from "@/shared/utils/selectableModels";
 import { fetchSuggestedModels } from "@/shared/utils/providerModelsFetcher";
 import { applyQoderModelNames, getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
 import ModelRow from "./ModelRow";
@@ -82,7 +82,7 @@ export default function ProviderDetailPage() {
   const [autoPing, setAutoPing] = useState({ enabled: false, connections: {}, schedules: {} });
   const [scheduleConnection, setScheduleConnection] = useState(null);
   const [suggestedModels, setSuggestedModels] = useState([]);
-  const [liveModels, setLiveModels] = useState([]);
+  const [liveModels, setLiveModels] = useState(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [lastModelSync, setLastModelSync] = useState(null);
   const catalogRequest = useRef(0);
@@ -176,7 +176,7 @@ export default function ProviderDetailPage() {
   const catalogId = catalogConnection?.id;
   const catalogUpdatedAt = catalogConnection?.updatedAt;
   const models = applyQoderModelNames(
-    catalogId && liveModels.length ? liveModels : staticModels, customModels, getProviderAlias(providerId)
+    catalogId && liveModels !== null ? liveModels : staticModels, customModels, getProviderAlias(providerId)
   );
   const providerAlias = getProviderAlias(providerId);
   
@@ -500,7 +500,7 @@ export default function ProviderDetailPage() {
     setRefreshingModels(!!catalogId);
     setLiveModelsError(null);
     if (!force) {
-      setLiveModels([]);
+      setLiveModels(null);
       setLastModelSync(null);
     }
     if (!catalogId) return;
@@ -513,12 +513,12 @@ export default function ProviderDetailPage() {
       if (!response.ok || data.provider !== providerId) throw new Error(data.error || "Could not load models");
       if (data.warning) setLiveModelsError(data.warning);
       if (data.syncedAt) setLastModelSync(data.syncedAt);
-      if (!data.models?.length) return;
+      if (!Array.isArray(data.models) || (data.warning && !data.syncedAt)) return;
       const prefixed = ["nous", "qoder", "qoder-cn"].includes(providerId);
       const models = data.models.map((model) => prefixed && model.id.startsWith(`${providerId}/`)
         ? { ...model, id: model.id.slice(providerId.length + 1) }
         : model);
-      setLiveModels(mergeCatalogModels(providerId, models));
+      setLiveModels(models);
     } catch (error) {
       if (requestId === catalogRequest.current) setLiveModelsError(error.message);
     } finally {

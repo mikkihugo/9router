@@ -630,10 +630,10 @@ export async function buildModelsList(kindFilter, options = {}) {
       const scheduled = globalThis.__routerModelSync && supportsLiveCatalog(conn);
       const liveResolver = scheduled ? null : LIVE_MODEL_RESOLVERS[providerId];
       const saved = savedModels[providerId];
-      if ((saved?.length || liveResolver) && !hasExplicitEnabledModels) {
+      if ((Array.isArray(saved) || liveResolver) && !hasExplicitEnabledModels) {
         try {
-          const live = saved?.length ? { models: saved } : await liveResolver(conn);
-          if (live?.models?.length) {
+          const live = Array.isArray(saved) ? { models: saved } : await liveResolver(conn);
+          if (Array.isArray(saved) || live?.models?.length || (providerId === "minimax" && Array.isArray(live?.models) && !live.warning)) {
             rawModelIds = live.models.map((m) => m.id);
             liveModelKindById = new Map(
               live.models

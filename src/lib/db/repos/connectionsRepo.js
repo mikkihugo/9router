@@ -14,7 +14,7 @@ export async function readProviderCatalogs(providers) {
   for (const { key, value } of rows) {
     if (!providers.has(key)) continue;
     const entry = parseJson(value);
-    if (entry?.provider === key && Array.isArray(entry.models) && entry.models.length) {
+    if (entry?.provider === key && Array.isArray(entry.models)) {
       catalogs.set(key, entry);
     }
   }

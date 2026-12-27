@@ -345,7 +345,7 @@ async function refreshProvider(provider) {
   const { discoverConnectionModels } = await import("./discovery.js");
   pool.lastFailed.set(provider, conn.id);
   const result = await discoverConnectionModels(conn);
-  if (!result.models?.length || result.warning) return result;
+  if (!Array.isArray(result.models) || result.warning || result.error) return result;
   const entry = { provider, models: result.models, syncedAt: Date.now() };
   if (result.routable) entry.routable = result.routable;
   if (result.metadata) entry.metadata = result.metadata;

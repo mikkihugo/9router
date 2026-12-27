@@ -217,7 +217,7 @@ export default function ModelSelectModal({
       }
 
       const live = LIVE_CATALOG_PROVIDERS.includes(providerId) && liveModelsByProvider[providerId];
-      const catalog = live?.length ? live : getModelsByProviderId(providerId);
+      const catalog = Array.isArray(live) ? live : getModelsByProviderId(providerId);
       if (providerInfo.passthroughModels) {
         const aliasModels = Object.entries(modelAliases)
           .filter(([, fullModel]) => fullModel.startsWith(`${alias}/`))

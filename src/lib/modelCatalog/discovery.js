@@ -692,6 +692,12 @@ async function requestModels(conn, config) {
   const data = await response.json();
   const models = config.parseResponse(data);
   if (!Array.isArray(models)) return { error: "Invalid models response", status: 502 };
+  // Some parsers default to [] when no catalog field exists. Such a response
+  // is a failed refresh, unlike an explicit empty model list.
+  if (!models.length && ![data, data?.data, data?.models, data?.results, data?.data?.models]
+      .some(Array.isArray)) {
+    return { error: "Missing model list in provider response", status: 502 };
+  }
   return { models: conn.provider === "api-airforce" ? FILTERS["airforce-free"](models) : models };
 }
 
@@ -707,6 +713,12 @@ export async function discoverConnectionModels(conn) {
     if (refreshed.accessToken && refreshed.accessToken !== conn.accessToken) result = await requestModels(refreshed, config);
   }
   if (result.error) return result;
-  const models = normalizeCatalog(conn.provider, result.models || []);
+  if (!Array.isArray(result.models)) return { error: "Invalid models response", status: 502 };
+  const models = normalizeCatalog(conn.provider, result.models);
+  if (!models.length && result.models.length && !result.models.some((row) =>
+    [typeof row === "string" ? row : null, row?.id, row?.slug, row?.model, row?.name]
+      .some((value) => typeof value === "string" && value.trim()))) {
+    return { error: "Invalid model entries in provider response", status: 502 };
+  }
   return { models, warning: result.warning, routable: result.routable, metadata: result.metadata };
 }

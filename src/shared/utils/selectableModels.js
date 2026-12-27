@@ -74,26 +74,12 @@ export function supportsLiveCatalog(connection) {
   return LIVE_CATALOG_PROVIDERS.includes(connection.provider) && connection.isActive !== false;
 }
 
-export function mergeCatalogModels(provider, models) {
-  const byId = new Map(models.map((model) => [model.id, model]));
-  if (!byId.size) return [];
-  for (const model of getModelsByProviderId(provider)) {
-    if (byId.has(model.id)) continue;
-    const kind = getModelKind(model);
-    const base = model.upstreamModelId || (model.id.endsWith("[1m]") && model.id.slice(0, -4));
-    if ((kind && kind !== "llm") || (base && byId.has(base))) {
-      byId.set(model.id, model);
-    }
-  }
-  return [...byId.values()];
-}
-
 export function activeCatalogProviders(connections) {
   return new Set(connections.filter(supportsLiveCatalog).map((conn) => conn.provider));
 }
 
 export function catalogModelsByProvider(catalogs) {
-  return Object.fromEntries([...catalogs].map(([id, entry]) => [id, mergeCatalogModels(id, entry.models)]));
+  return Object.fromEntries([...catalogs].map(([id, entry]) => [id, entry.models]));
 }
 
 /**
@@ -287,7 +273,7 @@ export function buildModelGroups({
           isCustom: true,
         }));
 
-      const catalog = asArray(live[providerId]).length ? live[providerId] : getModelsByProviderId(providerId);
+      const catalog = Array.isArray(live[providerId]) ? live[providerId] : getModelsByProviderId(providerId);
       // Aliases lack type information.
       let combined = aliasModels;
       if (kindFilter && TYPED_KINDS.has(kindFilter)) {
@@ -376,10 +362,7 @@ export function buildModelGroups({
         hasModels: mergedModels.length > 0,
       };
     } else {
-      const liveModels = asArray(live[providerId]);
-      const hardcodedModels = liveModels.length > 0
-        ? liveModels
-        : getModelsByProviderId(providerId);
+      const hardcodedModels = Array.isArray(live[providerId]) ? live[providerId] : getModelsByProviderId(providerId);
       let allModels = buildStandardProviderModels({
         alias, hardcodedModels, customModels: customModelsSafe, modelAliases: modelAliasesSafe, kindFilter,
       });
