@@ -66,14 +66,18 @@ describe('Ollama Cloud model listing', () => {
     vi.stubGlobal('fetch', fetchCatalog);
     const lookup = (model) => getModelInfo(new Request(`http://localhost/v1/models/info?id=ollama/${model}`));
     try {
-      const canonical = await lookup('gemma4:31b');
-      const alias = await lookup('gemma4:cloud');
+      const canonical = await lookup('qwen3.5');
+      const alias = await lookup('qwen3.5:cloud');
       const missing = await lookup('deepseek-v4-pro');
-      const dated = await lookup('deepseek-v4-pro:0813');
+      const dated = await lookup('glm-5');
+      const tagged = await lookup('deepseek-v4.1-flash:cloud');
+      const taggedCanonical = await lookup('deepseek-v4.1-flash');
       expect(canonical.status).toBe(200);
       expect(dated.status).toBe(200);
+      expect(tagged.status).toBe(200);
+      expect(await tagged.json()).toEqual(await taggedCanonical.json());
       expect(missing.status).toBe(404);
-      expect(fetchCatalog.mock.calls.map(([url]) => url)).toEqual(Array(4).fill('https://ollama.com/api/tags'));
+      expect(fetchCatalog.mock.calls.map(([url]) => url)).toEqual(Array(6).fill('https://ollama.com/api/tags'));
       expect(alias.status).toBe(200);
       expect(await alias.json()).toEqual(await canonical.json());
     } finally {
@@ -135,7 +139,7 @@ describe('Ollama Cloud model listing', () => {
     state.connection.providerSpecificData.enabledModels = [];
     vi.stubGlobal('fetch', async url => {
       if (String(url).endsWith('/api/tags')) return Response.json({ models: [
-        { name: 'gemma4:31b' },
+        { name: 'qwen3.5' },
         { name: 'unfamiliar-vision' },
         { name: 'gpt-oss:20b', capabilities: ['embedding'] },
         { name: 'glm-5.3', capabilities: ['search'] },
@@ -148,14 +152,14 @@ describe('Ollama Cloud model listing', () => {
       const result = await getModels(new Request('http://localhost/v1/models'));
       expect(result.status).toBe(200);
       const { data } = await result.json();
-      expect(data.map(row => row.id)).toEqual(['ollama/gemma4:31b', 'ollama/gpt-oss:120b']);
+      expect(data.map(row => row.id)).toEqual(['ollama/qwen3.5', 'ollama/gpt-oss:120b']);
       expect(data[0].context_length).toBeUndefined();
       expect(data[1].capabilities).toMatchObject({ tools: true });
-      const info = await getModelInfo(new Request('http://localhost/v1/models/info?id=ollama/gemma4:cloud'));
+      const info = await getModelInfo(new Request('http://localhost/v1/models/info?id=ollama/qwen3.5:cloud'));
       expect(info.status).toBe(200);
-      expect(await info.json()).toMatchObject({ id: 'ollama/gemma4:31b', kind: 'llm', name: 'Gemma4 31B' });
+      expect(await info.json()).toMatchObject({ id: 'ollama/qwen3.5', kind: 'llm', name: 'Qwen3.5' });
       const picker = await getProviderModels(null, { params: Promise.resolve({ id: 'one' }) });
-      expect((await picker.json()).models.map(row => row.id)).toEqual(['gemma4:31b', 'gpt-oss:120b']);
+      expect((await picker.json()).models.map(row => row.id)).toEqual(['qwen3.5', 'gpt-oss:120b']);
       const catalog = await resolveOllamaCloudModels();
       expect(catalog.models.find(row => row.id === 'unfamiliar-vision')).toMatchObject({ kind: 'unknown', capabilities: {} });
       expect(catalog.models.find(row => row.id === 'gpt-oss:20b').kind).toBe('embedding');
@@ -168,23 +172,23 @@ describe('Ollama Cloud model listing', () => {
   it('uses the same model identity as account routing in both listings', async () => {
     state.connection.providerSpecificData = {
       prefix: 'cloud-team',
-      enabledModels: ['cloud-team/gemma4:cloud(low)', 'ollama/gpt-oss:120b(unknown)'],
+      enabledModels: ['cloud-team/qwen3.5:cloud(low)', 'ollama/gpt-oss:120b(unknown)'],
     };
     state.models = [
-      { id: 'gemma4:31b', kind: 'llm', capabilities: { contextWindow: 123 } },
+      { id: 'qwen3.5', kind: 'llm', capabilities: { contextWindow: 123 } },
       { id: 'gemma4:4b', kind: 'llm' },
       { id: 'gpt-oss:120b', kind: 'llm' },
     ];
     const listed = await getModels(new Request('http://localhost/v1/models'));
     const picker = await getProviderModels(null, { params: Promise.resolve({ id: 'one' }) });
     expect((await listed.json()).data).toEqual([
-      expect.objectContaining({ id: 'cloud-team/gemma4:31b', context_length: 123 }),
+      expect.objectContaining({ id: 'cloud-team/qwen3.5', context_length: 123 }),
     ]);
-    expect((await picker.json()).models.map(model => model.id)).toEqual(['gemma4:31b']);
+    expect((await picker.json()).models.map(model => model.id)).toEqual(['qwen3.5']);
     const { buildModelGroups } = await import('@/shared/utils/selectableModels.js');
     const connections = [state.connection];
     const groups = buildModelGroups({ connections, allConnections: connections, liveModels: { ollama: state.models } });
-    expect(groups.ollama.models.map(model => model.id)).toEqual(['gemma4:31b']);
+    expect(groups.ollama.models.map(model => model.id)).toEqual(['qwen3.5']);
   });
 
   it('recovers failed show details on later public listings without expiring the cache', async () => {
@@ -194,15 +198,15 @@ describe('Ollama Cloud model listing', () => {
     const showCalls = [];
     vi.stubGlobal('fetch', async (url, options) => {
       if (String(url).endsWith('/api/tags')) return Response.json({ models: [
-        { name: 'gemma4:31b' },
+        { name: 'qwen3.5' },
         { name: 'unfamiliar-vision' },
         { name: 'gpt-oss:20b', capabilities: ['embedding'] },
         { name: 'gpt-oss:120b', capabilities: ['completion'] },
       ] });
       const { model } = JSON.parse(options.body);
       showCalls.push(model);
-      if (model === 'gemma4:31b' && !recovered) return new Response(null, { status: 503 });
-      if (model === 'gemma4:31b' || model === 'gpt-oss:120b') {
+      if (model === 'qwen3.5' && !recovered) return new Response(null, { status: 503 });
+      if (model === 'qwen3.5' || model === 'gpt-oss:120b') {
         return Response.json({ model_info: { 'general.architecture': 'hosted', 'hosted.context_length': 131072 } });
       }
       return Response.json({});
@@ -210,7 +214,7 @@ describe('Ollama Cloud model listing', () => {
     try {
       const list = async () => (await (await getModels(new Request('http://localhost/v1/models'))).json()).data;
       const before = await list();
-      expect(before.map(model => model.id)).toEqual(['ollama/gemma4:31b', 'ollama/gpt-oss:120b']);
+      expect(before.map(model => model.id)).toEqual(['ollama/qwen3.5', 'ollama/gpt-oss:120b']);
       expect(before[0].context_length).toBeUndefined();
       expect(before[1].context_length).toBe(131072);
 
@@ -219,13 +223,13 @@ describe('Ollama Cloud model listing', () => {
       expect(await list()).toEqual(before);
       const after = await vi.waitFor(async () => {
         const models = await list();
-        expect(models.map(model => model.id)).toEqual(['ollama/gemma4:31b', 'ollama/gpt-oss:120b']);
+        expect(models.map(model => model.id)).toEqual(['ollama/qwen3.5', 'ollama/gpt-oss:120b']);
         expect(models.map(model => model.context_length)).toEqual([131072, 131072]);
         return models;
       });
-      expect(showCalls).toEqual(['gemma4:31b']);
+      expect(showCalls).toEqual(['qwen3.5']);
       expect(await list()).toEqual(after);
-      expect(showCalls).toEqual(['gemma4:31b']);
+      expect(showCalls).toEqual(['qwen3.5']);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -234,21 +238,21 @@ describe('Ollama Cloud model listing', () => {
   it('serves concurrent warm listings during an unresolved show retry and publishes recovery', async () => {
     state.real = true;
     state.connection.providerSpecificData.enabledModels = [];
-    state.combos = [{ name: 'gemma-combo', models: ['ollama/gemma4:cloud(high)'] }];
+    state.combos = [{ name: 'gemma-combo', models: ['ollama/qwen3.5:cloud(high)'] }];
     const showCalls = [];
     let gemmaAttempts = 0;
     let releaseRetry;
     const retry = new Promise(resolve => { releaseRetry = resolve; });
     vi.stubGlobal('fetch', async (url, options) => {
       if (String(url).endsWith('/api/tags')) return Response.json({ models: [
-        { name: 'gemma4:31b' },
-        { name: 'deepseek-v4-pro:0813', capabilities: ['completion'] },
+        { name: 'qwen3.5' },
+        { name: 'glm-5', capabilities: ['completion'] },
         { name: 'unfamiliar-vision' },
         { name: 'embedding-only', capabilities: ['embedding'] },
       ] });
       const { model } = JSON.parse(options.body);
       showCalls.push(model);
-      if (model === 'gemma4:31b') {
+      if (model === 'qwen3.5') {
         if (++gemmaAttempts === 1) return new Response(null, { status: 503 });
         return retry;
       }
@@ -260,7 +264,7 @@ describe('Ollama Cloud model listing', () => {
         expect(response.status).toBe(200);
         const { data } = await response.json();
         expect(data.map(model => model.id)).toEqual([
-          'gemma-combo', 'ollama/gemma4:31b', 'ollama/deepseek-v4-pro:0813',
+          'gemma-combo', 'ollama/qwen3.5', 'ollama/glm-5',
         ]);
         return data.map(model => model.context_length);
       };
@@ -274,13 +278,13 @@ describe('Ollama Cloud model listing', () => {
         expect(completed).toHaveBeenCalledWith([
           [undefined, undefined, undefined], [undefined, undefined, undefined],
         ]);
-        expect(showCalls).toEqual(['gemma4:31b']);
+        expect(showCalls).toEqual(['qwen3.5']);
       } finally {
         releaseRetry(Response.json({ model_info: { 'general.architecture': 'hosted', 'hosted.context_length': 131072 } }));
         await completion;
       }
       await vi.waitFor(async () => expect(await list()).toEqual([131072, 131072, undefined]));
-      expect(showCalls).toEqual(['gemma4:31b']);
+      expect(showCalls).toEqual(['qwen3.5']);
     } finally {
       vi.unstubAllGlobals();
     }

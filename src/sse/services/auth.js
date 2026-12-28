@@ -8,12 +8,16 @@ import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
 import { recoverClaudeRateLimitLocks, isClaudeUsageAvailable } from "./claudeQuotaRecovery.js";
+import { recoverMinimaxRateLimitLocks } from "./minimaxQuotaRecovery.js";
+import { connectionServesKind } from "@/lib/connectionServiceKinds.js";
+import { connectionSupportsClientTools } from "open-sse/services/museCli.js";
 import * as log from "../utils/logger.js";
 
 // Providers whose usage endpoint can prove an upstream rate limit was reset early.
 const RATE_LIMIT_RECOVERY = {
   codex: recoverCodexRateLimitLocks,
   claude: recoverClaudeRateLimitLocks,
+  minimax: recoverMinimaxRateLimitLocks,
 };
 
 // Mutex to prevent race conditions during account selection
@@ -36,6 +40,7 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string|null} model - Model name for per-model rate limit filtering
  * @param {object} options - Optional connection selection constraints
  * @param {string} [options.authType] - Require connections of the given authentication type
+ * @param {boolean} [options.requiresClientTools] - Skip connections whose transport cannot carry client tools
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
   const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
@@ -66,6 +71,8 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
   const preferredConnectionId = options?.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
   const requiredAuthType = options?.authType;
+  const requiredServiceKind = options?.serviceKind;
+  const requiresClientTools = options?.requiresClientTools === true;
   // Acquire mutex to prevent race conditions
   const currentMutex = selectionMutex;
   let resolveMutex;
@@ -106,9 +113,10 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     }
 
     const activeConnections = await getProviderConnections({ provider: providerId, isActive: true });
-    let connections = requiredAuthType
-      ? activeConnections.filter((connection) => connection.authType === requiredAuthType)
-      : activeConnections;
+    let connections = activeConnections.filter((connection) =>
+      (!requiredAuthType || connection.authType === requiredAuthType)
+      && (!requiredServiceKind || connectionServesKind(connection, requiredServiceKind))
+      && (!requiresClientTools || connectionSupportsClientTools(connection)));
     if (providerId === "ollama" && model && model !== "webfetch:ollama") {
       const canonicalModel = ollamaCloudAccountModelId(model);
       connections = connections.filter(({ providerSpecificData }) => {
@@ -300,7 +308,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
  * @param {string|null} model - The specific model that triggered the error
  * @returns {{ shouldFallback: boolean, cooldownMs: number }}
  */
-export async function markAccountUnavailable(connectionId, status, errorText, provider = null, model = null, resetsAtMs = null) {
+export async function markAccountUnavailable(connectionId, status, errorText, provider = null, model = null, resetsAtMs = null, requestErrorCode = null) {
   if (!connectionId || connectionId === "noauth") return { shouldFallback: false, cooldownMs: 0 };
   const connections = await getProviderConnections({ provider });
   const conn = connections.find(c => c.id === connectionId);
@@ -310,7 +318,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   const githubResetAtMs = githubMonthlyResetMs(status, errorText, provider);
 
   // Provider-specific precise cooldown (e.g. codex usage_limit_reached resets_at) overrides backoff
-  let shouldFallback, cooldownMs, newBackoffLevel;
+  let shouldFallback, cooldownMs, newBackoffLevel, accountWide;
   if (githubResetAtMs) {
     shouldFallback = true;
     cooldownMs = githubResetAtMs - Date.now();
@@ -325,12 +333,12 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     newBackoffLevel = 0;
   } else {
-    ({ shouldFallback, cooldownMs, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
+    ({ shouldFallback, cooldownMs, newBackoffLevel, accountWide } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider), requestErrorCode));
   }
   if (!shouldFallback) return { shouldFallback: false, cooldownMs: 0 };
 
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
-  const lockUpdate = buildModelLockUpdate(githubResetAtMs ? null : model, cooldownMs);
+  const lockUpdate = buildModelLockUpdate(githubResetAtMs || accountWide ? null : model, cooldownMs);
 
   await updateProviderConnection(connectionId, {
     ...lockUpdate,

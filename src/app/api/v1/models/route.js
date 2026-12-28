@@ -8,6 +8,7 @@ import {
   isOpenAICompatibleProvider,
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
+import { servedKindsByProvider } from "@/lib/connectionServiceKinds.js";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -27,7 +28,15 @@ import { resolveXaiModels, mergeCuratedXaiModels } from "open-sse/services/xaiMo
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
+import { resolveMuseModels } from "open-sse/services/museModels.js";
+import {
+  KEYED_OPENAI_MODELS_URL_BY_PROVIDER,
+  isListingProxyUnusable,
+  resolveKeyedOpenAiModels,
+} from "open-sse/services/keyedOpenAiModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { isMuseCliConnection } from "open-sse/services/museCli.js";
+import { resolveMuseCliModels } from "open-sse/services/museCliModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
@@ -73,6 +82,21 @@ function resolveSubscriptionMetadata(providerId, modelId, metadataById) {
   return { ...native, capabilities: { ...native.capabilities, contextWindow: native.maxContextWindow } };
 }
 
+// OpenRouter's discovery schema reads the token limits from a nested
+// `top_provider` object, not from the top-level snake_case fields those clients
+// also accept. Without it an OpenRouter-format client (the opencode discovery
+// provider) falls back to its own per-model table and sizes the conversation
+// wrong. The same values as `context_length` / `max_completion_tokens`, so the
+// two shapes cannot disagree; a field is omitted only when that limit is not
+// known, which leaves the client's own fallback in charge rather than inventing
+// a number.
+function tokenLimits(model) {
+  const topProvider = {};
+  if (Number.isFinite(model.context_length)) topProvider.context_length = model.context_length;
+  if (Number.isFinite(model.max_completion_tokens)) topProvider.max_completion_tokens = model.max_completion_tokens;
+  return topProvider;
+}
+
 function comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByAlias) {
   const slash = seat.indexOf("/");
   if (slash <= 0) return null;
@@ -96,10 +120,31 @@ function comboSeatCapabilities(seat, cloudCatalog, cloudAliases, subscriptionByA
   };
 }
 
+// The connection's proxy for a live listing, or null when the listing must be
+// skipped (see isListingProxyUnusable); skipping falls back to the static list.
+async function resolveListingProxyOptions(conn, options) {
+  const proxyOptions = options?.proxyOptions ?? await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+  return isListingProxyUnusable(proxyOptions) ? null : proxyOptions;
+}
+
+// Live listing for a key-listed OpenAI-style provider, through the connection's proxy.
+async function resolveKeyedLiveModels(providerId, conn, options) {
+  const proxyOptions = await resolveListingProxyOptions(conn, options);
+  if (!proxyOptions) return null;
+  const result = await resolveKeyedOpenAiModels(providerId, conn, { signal: options?.signal, proxyOptions });
+  return result.models.length ? { models: result.models } : null;
+}
+
 // Per-provider live model resolvers. Each receives a connection record and
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
 const LIVE_MODEL_RESOLVERS = {
+  ...Object.fromEntries(
+    Object.keys(KEYED_OPENAI_MODELS_URL_BY_PROVIDER).map((providerId) => [
+      providerId,
+      (conn, options) => resolveKeyedLiveModels(providerId, conn, options),
+    ]),
+  ),
   ollama: resolveOllamaCloudModels,
   minimax: (conn) => resolveMiniMaxModels(conn),
   opencode: async (conn) => {
@@ -207,6 +252,8 @@ const LIVE_MODEL_RESOLVERS = {
   // does not serve.
   xai: async (conn) => {
     const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    // A failed proxy resolution must not fall through to a direct request.
+    if (proxy.source === "error") return null;
     const result = await resolveXaiModels({
       accessToken: conn.accessToken,
       apiKey: conn.apiKey,
@@ -220,6 +267,10 @@ const LIVE_MODEL_RESOLVERS = {
         connectionNoProxy: proxy.connectionNoProxy || "",
         vercelRelayUrl: proxy.vercelRelayUrl || "",
         strictProxy: proxy.strictProxy === true,
+        // The pool the connection names marks a proxy as intended: with a strict
+        // pool that resolved to nothing, proxyAwareFetch refuses instead of
+        // leaving over the direct address.
+        proxyPoolId: proxy.proxyPoolId || undefined,
       },
       onCredentialsRefreshed: async (refreshed) => {
         await updateProviderCredentials(conn.id, {
@@ -230,6 +281,19 @@ const LIVE_MODEL_RESOLVERS = {
     });
     if (!result?.models?.length) return null;
     return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
+  },
+  muse: async (conn, options) => {
+    if (isMuseCliConnection(conn)) {
+      const result = await resolveMuseCliModels({ signal: options?.signal });
+      return result.models.length ? { models: result.models } : null;
+    }
+    const proxyOptions = await resolveListingProxyOptions(conn, options);
+    if (!proxyOptions) return null;
+    const result = await resolveMuseModels(
+      { accessToken: conn.accessToken, apiKey: conn.apiKey },
+      { signal: options?.signal, proxyOptions },
+    );
+    return result.models.length ? { models: result.models } : null;
   },
   cursor: async (conn) => {
     const result = await resolveCursorModels({
@@ -500,6 +564,7 @@ export async function buildModelsList(kindFilter, options = {}) {
   const isDisabled = (alias, modelId) => Array.isArray(disabledByAlias[alias]) && disabledByAlias[alias].includes(modelId);
 
   const activeConnectionByProvider = new Map();
+  const servedKinds = servedKindsByProvider(connections);
   for (const conn of connections) {
     if (!activeConnectionByProvider.has(conn.provider)) {
       activeConnectionByProvider.set(conn.provider, conn);
@@ -581,6 +646,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       if (contextWindows) entry.context_windows = contextWindows;
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
+      entry.top_provider = tokenLimits(entry);
       if (comboCaps) entry.capabilities = { ...comboCaps, contextWindow, maxOutput };
     }
     models.push(entry);
@@ -632,7 +698,9 @@ export async function buildModelsList(kindFilter, options = {}) {
     }
   } else {
     for (const [providerId, conn] of activeConnectionByProvider.entries()) {
-      if (!providerMatchesKinds(providerId, kindFilter)) continue;
+      const scoped = servedKinds.get(providerId);
+      const providerKindFilter = scoped ? kindFilter.filter((kind) => scoped.has(kind)) : kindFilter;
+      if (providerKindFilter.length === 0 || !providerMatchesKinds(providerId, providerKindFilter)) continue;
 
       const staticAlias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
       const outputAlias = (
@@ -735,7 +803,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           const kind = getModelKind(m) || LLM_KIND;
           // imageToText custom models are vision-capable chat models: expose them
           // both in the default LLM list and in /v1/models/image-to-text.
-          if (!kindFilter.includes(kind) && !(kind === "imageToText" && kindFilter.includes(LLM_KIND))) return false;
+          if (!providerKindFilter.includes(kind) && !(kind === "imageToText" && providerKindFilter.includes(LLM_KIND))) return false;
           const alias = m.providerAlias;
           return alias === staticAlias || alias === outputAlias || alias === providerId;
         })
@@ -772,8 +840,8 @@ export async function buildModelsList(kindFilter, options = {}) {
         const kind = reportedKind || staticModelKindById.get(modelId) || fallbackKind;
         if (isOllamaCloud && kind === "embedding") continue;
         // imageToText custom models stay in the LLM list (vision-capable chat models)
-        const allowAsLlm = kind === "imageToText" && kindFilter.includes(LLM_KIND);
-        if (!kindFilter.includes(kind) && !allowAsLlm) continue;
+        const allowAsLlm = kind === "imageToText" && providerKindFilter.includes(LLM_KIND);
+        if (!providerKindFilter.includes(kind) && !allowAsLlm) continue;
         const disabled = disabledCloudIds
           ? disabledCloudIds.has(modelId)
           : providerAliases.some(alias => isDisabled(alias, modelId));
@@ -824,6 +892,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           }
           if (Number.isFinite(contextWindow)) model.context_length = contextWindow;
           if (Number.isFinite(maxOutput)) model.max_completion_tokens = maxOutput;
+          model.top_provider = tokenLimits(model);
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
@@ -850,7 +919,7 @@ export async function buildModelsList(kindFilter, options = {}) {
 
       // Web search/fetch — provider IS the model, expose as {alias}/search and/or {alias}/fetch with explicit kind
       const providerInfo = AI_PROVIDERS[providerId];
-      if (kindFilter.includes("webSearch") && (providerInfo?.searchConfig || providerInfo?.searchViaChat)) {
+      if (providerKindFilter.includes("webSearch") && (providerInfo?.searchConfig || providerInfo?.searchViaChat)) {
         models.push({
           id: `${outputAlias}/search`,
           object: "model",
@@ -858,7 +927,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           owned_by: outputAlias,
         });
       }
-      if (kindFilter.includes("webFetch") && providerInfo?.fetchConfig) {
+      if (providerKindFilter.includes("webFetch") && providerInfo?.fetchConfig) {
         models.push({
           id: `${outputAlias}/fetch`,
           object: "model",

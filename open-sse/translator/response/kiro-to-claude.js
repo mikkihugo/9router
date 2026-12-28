@@ -82,7 +82,6 @@ export function kiroToClaudeResponse(chunk, state) {
       typeof data.usage.completion_tokens === "number"
         ? data.usage.completion_tokens
         : 0;
-    state.usage = { input_tokens: promptTokens, output_tokens: outputTokens };
     // Claude clients read cache_read/cache_creation to price a turn and to size
     // their prompt cache. Both spellings are accepted because the Kiro executor
     // emits the Chat shape and passthrough responses use the nested details form.
@@ -90,6 +89,19 @@ export function kiroToClaudeResponse(chunk, state) {
       ?? data.usage.prompt_tokens_details?.cached_tokens;
     const cacheCreation = data.usage.cache_creation_input_tokens
       ?? data.usage.prompt_tokens_details?.cache_creation_tokens;
+    // prompt_tokens is the OpenAI convention: the WHOLE input, cache read and
+    // cache write included. input_tokens is the Claude convention: the input
+    // WITHOUT the cache — the same conversion openai-to-claude.js makes.
+    // Copying the inclusive number over counted the cache a second time when
+    // the usage was canonicalized: a 103000-token prompt was recorded as
+    // 103000 + 98000 + 1912 = 202912.
+    const inputTokens = Math.max(
+      0,
+      promptTokens
+        - (typeof cacheRead === "number" ? cacheRead : 0)
+        - (typeof cacheCreation === "number" ? cacheCreation : 0)
+    );
+    state.usage = { input_tokens: inputTokens, output_tokens: outputTokens };
     if (typeof cacheRead === "number") state.usage.cache_read_input_tokens = cacheRead;
     if (typeof cacheCreation === "number") state.usage.cache_creation_input_tokens = cacheCreation;
   }
@@ -261,6 +273,10 @@ export function kiroToClaudeNonStreaming(data) {
   }
 
   const usage = data?.usage || {};
+  // Same cache preservation and the same convention as the streaming path above.
+  const cacheRead = usage.cache_read_input_tokens ?? usage.prompt_tokens_details?.cached_tokens;
+  const cacheCreation = usage.cache_creation_input_tokens ?? usage.prompt_tokens_details?.cache_creation_tokens;
+  const promptTokens = usage.prompt_tokens || 0;
   return {
     id: `msg_${Date.now()}`,
     type: "message",
@@ -269,15 +285,15 @@ export function kiroToClaudeNonStreaming(data) {
     model: data?.model || "kiro",
     stop_reason: convertFinishReason(choice?.finish_reason || "stop"),
     usage: {
-      input_tokens: usage.prompt_tokens || 0,
+      input_tokens: Math.max(
+        0,
+        promptTokens
+          - (typeof cacheRead === "number" ? cacheRead : 0)
+          - (typeof cacheCreation === "number" ? cacheCreation : 0)
+      ),
       output_tokens: usage.completion_tokens || 0,
-      // Same cache preservation as the streaming path above.
-      ...(typeof (usage.cache_read_input_tokens ?? usage.prompt_tokens_details?.cached_tokens) === "number"
-        ? { cache_read_input_tokens: usage.cache_read_input_tokens ?? usage.prompt_tokens_details.cached_tokens }
-        : {}),
-      ...(typeof (usage.cache_creation_input_tokens ?? usage.prompt_tokens_details?.cache_creation_tokens) === "number"
-        ? { cache_creation_input_tokens: usage.cache_creation_input_tokens ?? usage.prompt_tokens_details.cache_creation_tokens }
-        : {}),
+      ...(typeof cacheRead === "number" ? { cache_read_input_tokens: cacheRead } : {}),
+      ...(typeof cacheCreation === "number" ? { cache_creation_input_tokens: cacheCreation } : {}),
     },
   };
 }

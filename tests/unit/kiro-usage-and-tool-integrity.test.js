@@ -28,6 +28,13 @@
  *    cache_read_input_tokens / cache_creation_input_tokens and could neither
  *    price the turn nor size their prompt cache.
  *
+ *    The cache came back with the wrong convention attached: prompt_tokens is
+ *    the OpenAI convention (the whole input, cache included) while input_tokens
+ *    is the Claude convention (the input WITHOUT the cache). Copying the
+ *    inclusive number into input_tokens counted the cache a second time when
+ *    the usage was canonicalized, so input_tokens now carries the non-cached
+ *    part of the prompt — the conversion openai-to-claude.js makes.
+ *
  * E. Defence-in-depth only: both request translators discarded canonical.valid.
  *    canonicalizeKiroConversation() self-heals every failure mode it can detect
  *    (see the test below), so the guard is unreachable by construction today --
@@ -294,7 +301,8 @@ describe("D: cache tokens survive the kiro -> claude translation", () => {
       cache_read_input_tokens: 98000,
       cache_creation_input_tokens: 1912
     })).toEqual({
-      input_tokens: 103000,
+      // 103000 - 98000 - 1912: the input without the cache.
+      input_tokens: 3088,
       output_tokens: 640,
       cache_read_input_tokens: 98000,
       cache_creation_input_tokens: 1912
@@ -307,7 +315,7 @@ describe("D: cache tokens survive the kiro -> claude translation", () => {
       completion_tokens: 20,
       prompt_tokens_details: { cached_tokens: 480, cache_creation_tokens: 20 }
     })).toEqual({
-      input_tokens: 500,
+      input_tokens: 0,
       output_tokens: 20,
       cache_read_input_tokens: 480,
       cache_creation_input_tokens: 20
@@ -325,7 +333,7 @@ describe("D: cache tokens survive the kiro -> claude translation", () => {
       usage: { prompt_tokens: 90, completion_tokens: 4, cache_read_input_tokens: 80 }
     });
     expect(message.usage).toMatchObject({
-      input_tokens: 90,
+      input_tokens: 10,
       output_tokens: 4,
       cache_read_input_tokens: 80
     });

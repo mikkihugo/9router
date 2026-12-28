@@ -44,6 +44,23 @@ const PASTE_TOKEN_PROVIDERS = {
  * - Localhost: Auto callback via popup message
  * - Remote: Manual paste callback URL
  */
+// A loopback proxy exchanges the code server-side, so it needs the PKCE
+// verifier. The verifier goes in a POST body: a URL can be recorded by access
+// logs and reverse proxies.
+async function registerProxySession(provider, body) {
+  try {
+    const res = await fetch(`/api/oauth/${provider}/register-session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    return !!data?.success;
+  } catch {
+    return false;
+  }
+}
+
 export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, onClose, oauthMeta, idcConfig, reconnectConnectionId }) {
   const [step, setStep] = useState("waiting"); // waiting | input | success | error
   const [authData, setAuthData] = useState(null);
@@ -419,13 +436,10 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         try {
           const proxyUrl = new URL(`/api/oauth/codex/start-proxy`, window.location.origin);
           proxyUrl.searchParams.set("app_port", appPort);
-          proxyUrl.searchParams.set("state", data.state);
-          proxyUrl.searchParams.set("code_verifier", data.codeVerifier);
-          proxyUrl.searchParams.set("redirect_uri", redirectUri);
           const proxyRes = await fetch(proxyUrl.toString());
           const proxyData = await proxyRes.json();
           codexProxyActive = proxyData.success;
-          codexServerSide = !!proxyData.serverSide;
+          codexServerSide = codexProxyActive && await registerProxySession("codex", { state: data.state, codeVerifier: data.codeVerifier, redirectUri });
         } catch {
           codexProxyActive = false;
         }
@@ -438,13 +452,10 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         try {
           const proxyUrl = new URL(`/api/oauth/xai/start-proxy`, window.location.origin);
           proxyUrl.searchParams.set("app_port", appPort);
-          proxyUrl.searchParams.set("state", data.state);
-          proxyUrl.searchParams.set("code_verifier", data.codeVerifier);
-          proxyUrl.searchParams.set("redirect_uri", redirectUri);
           const proxyRes = await fetch(proxyUrl.toString());
           const proxyData = await proxyRes.json();
           xaiProxyActive = proxyData.success;
-          xaiServerSide = !!proxyData.serverSide;
+          xaiServerSide = xaiProxyActive && await registerProxySession("xai", { state: data.state, codeVerifier: data.codeVerifier, redirectUri });
           if (!xaiProxyActive && proxyData.reason === "port_busy") {
             throw new Error("Port 56121 in use; close the conflicting process and retry");
           }
@@ -459,15 +470,17 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       let chatgptServerSide = false;
       if (provider === "chatgpt") {
         try {
-          const proxyUrl = new URL(`/api/oauth/chatgpt/start-proxy`, window.location.origin);
-          proxyUrl.searchParams.set("state", data.state);
-          proxyUrl.searchParams.set("code_verifier", data.codeVerifier);
-          proxyUrl.searchParams.set("redirect_uri", redirectUri);
-          proxyUrl.searchParams.set("nonce", data.nonce || "");
-          if (reconnectConnectionId) proxyUrl.searchParams.set("reconnect_connection_id", reconnectConnectionId);
-          const proxyRes = await fetch(proxyUrl.toString());
+          const proxyRes = await fetch("/api/oauth/chatgpt/start-proxy");
           const proxyData = await proxyRes.json();
-          chatgptServerSide = !!proxyData.serverSide;
+          if (proxyData.success) {
+            chatgptServerSide = await registerProxySession("chatgpt", {
+              state: data.state,
+              codeVerifier: data.codeVerifier,
+              redirectUri,
+              nonce: data.nonce || "",
+              ...(reconnectConnectionId ? { reconnectConnectionId } : {}),
+            });
+          }
           if (!chatgptServerSide) {
             // A listener without a registered session can never complete; free the port.
             fetch("/api/oauth/chatgpt/stop-proxy").catch(() => {});

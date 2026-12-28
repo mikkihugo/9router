@@ -23,6 +23,12 @@ import { DEFAULT_RETRY_CONFIG, FETCH_CONNECT_TIMEOUT_MS } from "../config/runtim
  *                                   Each entry may declare `params: [...]` — extra request
  *                                   params the model requires (e.g. ["input_type"] for
  *                                   NVIDIA's asymmetric embedding models).
+ * @property {string}  [defaultTargetFormat] Provider-wide wire format for a model the
+ *                                   registry does not list (live-catalog or user-added
+ *                                   id): getModelTargetFormat/getModelSupportedFormats
+ *                                   inherit it instead of the incoming client format.
+ *                                   Only muse declares it (Meta 403s Chat Completions for
+ *                                   subscription keys).
  * @property {Object}  [features]     Feature flags, e.g. {usage:true}.
  * @property {Object}  [thinkingConfig] Reasoning UI: {options:[...],defaultMode}.
  * @property {boolean} [passthroughModels] Forward client model id untouched.
