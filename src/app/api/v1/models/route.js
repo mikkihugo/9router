@@ -18,6 +18,7 @@ import { resolveOllamaCloudModels, normalizeOllamaCloudModelId, ollamaCloudAccou
 import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels, resolveClineModels } from "open-sse/services/clinepassModels.js";
 import { resolveCodexModels } from "open-sse/services/codexModels.js";
+import { resolveChatgptModels } from "open-sse/services/chatgptModels.js";
 import {
   getSubscriptionModelMetadata,
   subscriptionWindowFields,
@@ -282,6 +283,26 @@ const LIVE_MODEL_RESOLVERS = {
     });
     if (!result?.models?.length) return null;
     return { models: mergeCuratedXaiModels(result.models, PROVIDER_MODELS.xai || []) };
+  },
+  // The ChatGPT plan roster: the signed-in account's own model catalog, read
+  // from GET https://api.openai.com/v1/models with the plan token. It replaces
+  // the curated registry list; that list stays the offline fallback.
+  chatgpt: async (conn) => {
+    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    const result = await resolveChatgptModels(
+      { accessToken: conn.accessToken },
+      {
+        proxyOptions: {
+          connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+          connectionProxyUrl: proxy.connectionProxyUrl || "",
+          connectionNoProxy: proxy.connectionNoProxy || "",
+          vercelRelayUrl: proxy.vercelRelayUrl || "",
+          strictProxy: proxy.strictProxy === true,
+        },
+      },
+    );
+    if (!result?.models?.length) return null;
+    return { models: result.models };
   },
   // Kimi Code serves its catalog from GET https://api.kimi.com/coding/v1/models
   // with Bearer auth. The live rows carry the context window, the input

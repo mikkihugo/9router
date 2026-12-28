@@ -8,6 +8,10 @@ export const CHATGPT_AUTHORIZE_URL = `${CHATGPT_ISSUER}/api/accounts/authorize`;
 export const CHATGPT_JWKS_URL = `${CHATGPT_ISSUER}/.well-known/jwks.json`;
 export const CHATGPT_RESOURCE = "https://api.openai.com/v1";
 export const CHATGPT_RESPONSES_URL = `${CHATGPT_RESOURCE}/responses`;
+// The signed-in account's own model roster. OpenAI documents this endpoint as
+// the picker source for Sign in with ChatGPT: the rows with visibility "list"
+// are the models that account may pick.
+export const CHATGPT_MODELS_URL = `${CHATGPT_RESOURCE}/models`;
 export const CHATGPT_PLAN_SCOPE = "chatgpt.tokens.use.direct";
 export const CHATGPT_SCOPES = `openid profile email offline_access resource.invoke ${CHATGPT_PLAN_SCOPE}`;
 export const CHATGPT_CLIENT_ID = "dynamic_agent_client";
