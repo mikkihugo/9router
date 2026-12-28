@@ -9,6 +9,20 @@ import { isStaleSocketError } from "../../open-sse/utils/proxyFetch.js";
 
 const REDOS_BUDGET_MS = 50;
 
+// Best of several runs so a descheduled tick on a loaded host cannot fail a
+// linear-time assertion; the minimum still has to fit the budget.
+function measureBestMs(redact, input, runs = 5) {
+  redact(input);
+  let best = Infinity;
+  for (let index = 0; index < runs; index++) {
+    const startedAt = performance.now();
+    redact(input);
+    const elapsedMs = performance.now() - startedAt;
+    if (elapsedMs < best) best = elapsedMs;
+  }
+  return best;
+}
+
 describe("redactUrlCredentials linear-time behavior", () => {
   it("redacts 140 KB adversarial inputs without @ or path delimiters within the time budget", { timeout: 20000 }, () => {
     const inputs = [
@@ -20,19 +34,75 @@ describe("redactUrlCredentials linear-time behavior", () => {
 
     for (const [label, input] of inputs) {
       expect(input.length, label).toBeGreaterThanOrEqual(140000);
-      const startedAt = performance.now();
       const redacted = redactUrlCredentials(input);
-      const elapsedMs = performance.now() - startedAt;
+      const elapsedMs = measureBestMs(redactUrlCredentials, input);
       expect(elapsedMs, `${label} took ${elapsedMs.toFixed(2)} ms`).toBeLessThan(REDOS_BUDGET_MS);
       expect(redacted, label).not.toContain("user:pass");
     }
   });
 
+  it("redacts 140 KB scheme-ish inputs without a separator within the time budget", { timeout: 20000 }, () => {
+    const inputs = [
+      ["repeated dot suffix with @", "a.".repeat(70000) + "@"],
+      ["repeated dash suffix with @", "a-".repeat(70000) + "@"],
+      ["mixed scheme-ish suffix", "a.b-".repeat(35000)],
+      ["many URLs in one token", "http://a:b@h1,".repeat(10000)],
+      ["many @ without a colon", "a@".repeat(70000)],
+    ];
+
+    for (const [label, input] of inputs) {
+      expect(input.length, label).toBeGreaterThanOrEqual(140000);
+      const redacted = redactUrlCredentials(input);
+      const elapsedMs = measureBestMs(redactUrlCredentials, input);
+      expect(elapsedMs, `${label} took ${elapsedMs.toFixed(2)} ms`).toBeLessThan(REDOS_BUDGET_MS);
+      expect(redacted, label).not.toContain("a:b");
+    }
+  });
+
+  it("stays linear when many schemes without @ precede one distant @", { timeout: 120000 }, () => {
+    const shapes = [
+      ["host:port", "http://h:80/", "@"],
+      ["host", "http://h/", "@"],
+      ["query", "http://?", "@"],
+      ["multi-slash password", "http://u:a/b/c/", "@"],
+      ["query after multi-slash", "http://u:a/b/", "?@"],
+      ["hash after multi-slash", "http://u:a/b/", "#@"],
+      ["query after password slash", "http://u:p/", "?@"],
+    ];
+    for (const [label, chunk, suffix] of shapes) {
+      const small = `${chunk.repeat(Math.ceil((240 * 1024) / chunk.length))}${suffix}`;
+      const large = `${chunk.repeat(Math.ceil((480 * 1024) / chunk.length))}${suffix}`;
+      expect(small.length, label).toBeGreaterThanOrEqual(240 * 1024);
+      expect(large.length, label).toBeGreaterThanOrEqual(480 * 1024);
+      const smallMs = measureBestMs(redactUrlCredentials, small);
+      const largeMs = measureBestMs(redactUrlCredentials, large);
+      expect(largeMs, `${label} 480 KB took ${largeMs.toFixed(2)} ms`).toBeLessThan(250);
+      expect(largeMs, `${label} grew ${smallMs.toFixed(2)} -> ${largeMs.toFixed(2)} ms`).toBeLessThan(3 * smallMs + 25);
+    }
+  });
+
+  it("stays linear across adversarial fragment combinations", { timeout: 120000 }, () => {
+    const combinations = [
+      ["http://", "u:", "a/", "b@", "?", "#", ":80/", "x.", "-", "@"],
+      ["http://", "u:", "a/", "a/", "a/", "@"],
+      ["u:", "a/", "b@", "?", "#", ":80/"],
+      ["http://", ":80/", "u:", "a/", "@"],
+      ["x.", "-", "@", "http://", "u:", "a/"],
+      ["http://", "u:", "a/", "b@", "@", "?", "#"],
+    ];
+    for (const [index, combination] of combinations.entries()) {
+      const chunk = combination.join("");
+      const input = chunk.repeat(Math.ceil((480 * 1024) / chunk.length));
+      expect(input.length, `combination ${index}`).toBeGreaterThanOrEqual(480 * 1024);
+      const elapsedMs = measureBestMs(redactUrlCredentials, input);
+      expect(elapsedMs, `combination ${index} took ${elapsedMs.toFixed(2)} ms`).toBeLessThan(250);
+    }
+  });
+
   it("still redacts credentials inside a 140 KB token containing @", () => {
     const input = `via http://alice:s3cr3t@${"h".repeat(139980)}:3128 refused`;
-    const startedAt = performance.now();
     const redacted = redactUrlCredentials(input);
-    const elapsedMs = performance.now() - startedAt;
+    const elapsedMs = measureBestMs(redactUrlCredentials, input);
 
     expect(elapsedMs).toBeLessThan(REDOS_BUDGET_MS);
     expect(redacted).toBe(`via http://***@${"h".repeat(139980)}:3128 refused`);
@@ -49,6 +119,31 @@ describe("redactUrlCredentials authority boundary", () => {
     expect(cases.map(redactUrlCredentials)).toEqual(cases);
   });
 
+  it("keeps the host when a port precedes an @ in the path or query", () => {
+    expect(redactUrlCredentials("https://api.example.com:8443/v1/a@b")).toBe("https://api.example.com:8443/v1/a@b");
+    expect(redactUrlCredentials("https://api.example.com:8443?v=1@a")).toBe("https://api.example.com:8443?v=1@a");
+    expect(redactUrlCredentials("http://u:p@[::1]:3128/x")).toBe("http://***@[::1]:3128/x");
+  });
+
+  it("redacts passwords with two or more raw slashes", () => {
+    expect(redactUrlCredentials("http://u:a/b/c@h/x")).toBe("http://***@h/x");
+    expect(redactUrlCredentials("http://u:p//x@h")).toBe("http://***@h");
+    expect(redactUrlCredentials("http://u:p/ss/@h")).toBe("http://***@h");
+  });
+
+  it("keeps a port or colon-less segment before the first slash", () => {
+    expect(redactUrlCredentials("http://h:8443/x@y")).toBe("http://h:8443/x@y");
+    expect(redactUrlCredentials("http://h:80/a:b@c")).toBe("http://h:80/a:b@c");
+    expect(redactUrlCredentials("http://h/a:b@c")).toBe("http://h/a:b@c");
+    expect(redactUrlCredentials("https://api.example.com/v1?tag=a@b")).toBe("https://api.example.com/v1?tag=a@b");
+  });
+
+  it("leaves a raw ? or # inside a password visible (RFC 3986 requires encoding)", () => {
+    expect(redactUrlCredentials("http://u:p?x@h")).toBe("http://u:p?x@h");
+    expect(redactUrlCredentials("http://u:p#x@h")).toBe("http://u:p#x@h");
+    expect(redactUrlCredentials("http://u:p%3Fx@h")).toBe("http://***@h");
+  });
+
   it("still redacts userinfo with raw slashes or @ in the password before the host", () => {
     const cases = [
       ["via http://alice:pa/ss@proxy:3128 failed", "via http://***@proxy:3128 failed"],
@@ -59,6 +154,13 @@ describe("redactUrlCredentials authority boundary", () => {
     for (const [input, expected] of cases) {
       expect(redactUrlCredentials(input)).toBe(expected);
     }
+  });
+
+  it("redacts every URL in a whitespace-free token", () => {
+    expect(redactUrlCredentials("http://a:b@h1,http://c:d@h2")).toBe("http://***@h1,http://***@h2");
+    expect(redactUrlCredentials('{"a":"http://u:p@h","b":"http://x:y@h2"}')).toBe('{"a":"http://***@h","b":"http://***@h2"}');
+    expect(redactUrlCredentials("a:b@c,d:e@f")).toBe("***@c,***@f");
+    expect(redactUrlCredentials("http://a:b@h1,http://c:d@h2,http://e:f@h3")).toBe("http://***@h1,http://***@h2,http://***@h3");
   });
 
   it("fails closed on schemeless label:email ambiguity while redacting port-less bare credentials", () => {
@@ -102,5 +204,85 @@ describe("toCredentialFreeError redacted cause", () => {
 
     expect(isStaleSocketError(safe)).toBe(true);
     expect(safe.cause.code).toBe("UND_ERR_SOCKET");
+  });
+
+  it("survives a self-referential cause without throwing and keeps code", () => {
+    const cyclic = Object.assign(new Error("proxy refused"), { code: "ECONNREFUSED" });
+    cyclic.cause = cyclic;
+
+    const safe = toCredentialFreeError(cyclic);
+
+    expect(safe.code).toBe("ECONNREFUSED");
+    expect(safe.message).toBe("proxy refused");
+  });
+
+  it("bounds a pathologically long cause chain", () => {
+    let error = Object.assign(new Error("root"), { code: "E_ROOT" });
+    for (let index = 0; index < 20; index++) {
+      error = Object.assign(new Error(`level ${index}`), { code: `E${index}`, cause: error });
+    }
+
+    let depth = 0;
+    let current = toCredentialFreeError(error);
+    while (current.cause) {
+      depth++;
+      current = current.cause;
+    }
+
+    expect(depth).toBe(5);
+  });
+});
+
+describe("redactUrlCredentials length caps", () => {
+  // Keep in sync with MAX_REDACTION_TOKEN_LENGTH / MAX_REDACTION_MESSAGE_LENGTH
+  // in open-sse/utils/describeFailure.js. Both are 1 MiB; the message cap is
+  // checked first with a strict `>`, so a message of exactly 1 MiB that is a
+  // single at-cap token is still processed (a token cannot exceed its message,
+  // so the token cap is a backstop for that boundary).
+  const TOKEN_CAP = 1024 * 1024;
+  const MESSAGE_CAP = 1024 * 1024;
+
+  it("replaces an oversized message without leaking credentials or splitting it", () => {
+    const secret = "alice:s3cr3t-message-pass";
+    const chunk = `x:y@${secret} `;
+    const input = chunk.repeat(Math.ceil((10 * 1024 * 1024) / chunk.length));
+    expect(input.length).toBeGreaterThan(MESSAGE_CAP);
+
+    const redacted = redactUrlCredentials(input);
+    const elapsedMs = measureBestMs(redactUrlCredentials, input);
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(redacted).not.toContain("alice");
+    expect(redacted).not.toContain("s3cr3t-message-pass");
+    expect(redacted).toBe(`[redacted: oversized message ${input.length} chars]`);
+  });
+
+  it("redacts a single at-cap token (message exactly the 1 MiB token)", () => {
+    const secret = "alice:s3cr3t-at-cap";
+    const host = "h".repeat(TOKEN_CAP - `http://${secret}@`.length);
+    const token = `http://${secret}@${host}`;
+    expect(token.length).toBe(TOKEN_CAP);
+
+    const redacted = redactUrlCredentials(token);
+
+    expect(redacted).toBe(`http://***@${host}`);
+    expect(redacted).not.toContain("[redacted: oversized");
+  });
+
+  it("replaces a message one char over the cap", () => {
+    const secret = "alice:s3cr3t-over-cap";
+    const host = "h".repeat(MESSAGE_CAP - `http://${secret}@`.length);
+    const input = `http://${secret}@${host}x`;
+    expect(input.length).toBe(MESSAGE_CAP + 1);
+
+    const redacted = redactUrlCredentials(input);
+
+    expect(redacted).toBe(`[redacted: oversized message ${input.length} chars]`);
+    expect(redacted).not.toContain("alice");
+  });
+
+  it("passes a message without @ through the single includes check", () => {
+    const input = "nothing-to-redact ".repeat(1000);
+    expect(redactUrlCredentials(input)).toBe(input);
   });
 });
