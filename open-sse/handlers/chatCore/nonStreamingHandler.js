@@ -4,9 +4,10 @@ import { openAICompletionToClaudeMessage } from "../../translator/concerns/claud
 import { ollamaBodyToOpenAI } from "../../translator/response/ollama-to-openai.js";
 import { addBufferToUsage, filterUsageForFormat } from "../../utils/usageTracking.js";
 import { createErrorResult } from "../../utils/error.js";
+import { UPSTREAM_BODY_TOO_LARGE, readBodyWithLimit, upstreamBodyLimitMessage, upstreamBodyTooLargeHeaders } from "../../utils/upstreamBodyLimit.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
-import { parseSSEToOpenAIResponse, pickAssistantMessageForChatCompletion, responsesFunctionCallsToToolCalls } from "./sseToJsonHandler.js";
+import { parseSSEToOpenAIResponse, pickAssistantMessageForChatCompletion, responsesFunctionCallsToToolCalls, normalizeEmbeddedUpstreamStatus } from "./sseToJsonHandler.js";
 import { unwrapClineEnvelope } from "../../shared/clineEnvelope.js";
 import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
@@ -305,24 +306,32 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
   let responseBody;
 
   if (contentType.includes("text/event-stream")) {
-    const sseText = await providerResponse.text();
-    const parsed = parseSSEToOpenAIResponse(sseText, model);
+    const body = await readBodyWithLimit(providerResponse);
+    if (!body.ok) {
+      appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
+      const requestHeaders = body.reason === UPSTREAM_BODY_TOO_LARGE ? upstreamBodyTooLargeHeaders() : null;
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason), undefined, requestHeaders);
+    }
+    const parsed = parseSSEToOpenAIResponse(body.text, model);
     if (!parsed) {
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
       return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Invalid SSE response for non-streaming request");
     }
     if (parsed.error) {
-      const upstreamStatus = Number(parsed.error.status);
-      const status = Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599
-        ? upstreamStatus
-        : HTTP_STATUS.BAD_GATEWAY;
+      const status = normalizeEmbeddedUpstreamStatus(parsed.error.status, parsed.error.type);
       appendLog({ status: `FAILED ${status}` });
       return createErrorResult(status, parsed.error.message || "Upstream SSE stream failed");
     }
     responseBody = parsed;
   } else {
+    const body = await readBodyWithLimit(providerResponse);
+    if (!body.ok) {
+      appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
+      const requestHeaders = body.reason === UPSTREAM_BODY_TOO_LARGE ? upstreamBodyTooLargeHeaders() : null;
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, upstreamBodyLimitMessage(body.reason), undefined, requestHeaders);
+    }
     try {
-      responseBody = await providerResponse.json();
+      responseBody = JSON.parse(body.text);
     } catch (err) {
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
       console.error(`[ChatCore] Failed to parse JSON from ${provider}:`, err.message);

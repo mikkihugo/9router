@@ -29,6 +29,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   // Registry-declared: names the providerSpecificData field that stands in for an API key, so
   // a provider whose credential lives outside the key field can be saved without one.
   const apiKeyOptionalWith = AI_PROVIDERS?.[provider]?.apiKeyOptionalWith || null;
+  const supportsMuseCli = provider === "muse" && !!AI_PROVIDERS?.[provider]?.authModes?.includes("muse-cli");
   const providerRegions = AI_PROVIDERS?.[provider]?.regions || null;
   const defaultRegion = AI_PROVIDERS?.[provider]?.defaultRegion || providerRegions?.[0]?.id || "";
 
@@ -57,6 +58,8 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
     sessionToken: "",
   });
   const [region, setRegion] = useState(defaultRegion);
+  const [museTransport, setMuseTransport] = useState("apikey");
+  const isMuseCli = supportsMuseCli && museTransport === "muse-cli";
   const [validating, setValidating] = useState(false);
   const [validationResult, setValidationResult] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -73,6 +76,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
     // Reset to the suggested name whenever the dialog opens.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setFormData((prev) => ({ ...prev, name: nextConnectionName(providerName || provider, names) }));
+    setMuseTransport("apikey");
   }, [isOpen, providerName, provider, existingNamesKey]);
 
   const handleCommandCodeAutoImport = async () => {
@@ -107,6 +111,9 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   const [bulkResult, setBulkResult] = useState(null); // { success, failed }
 
   const buildProviderSpecificData = () => {
+    if (isMuseCli) {
+      return { authMode: "muse-cli" };
+    }
     if (isOllamaLocal && formData.ollamaHostUrl.trim()) {
       return { baseUrl: formData.ollamaHostUrl.trim() };
     }
@@ -143,6 +150,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   // handleSubmit's early return both read it; encoding the rule twice is what let Save look
   // clickable while silently doing nothing for profile-only Bedrock connections.
   const apiKeySatisfied = () => {
+    if (isMuseCli) return true;
     const psd = buildProviderSpecificData();
     if (apiKeyOptionalWith && psd?.[apiKeyOptionalWith]) return true;
     // AWS static keys are a pair: a secret alone saves a connection that can never sign.
@@ -156,7 +164,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       const res = await fetch("/api/providers/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
+        body: JSON.stringify({ provider, apiKey: isMuseCli ? "" : formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
       });
       const data = await res.json();
       setValidationResult(data.valid ? "success" : "failed");
@@ -185,7 +193,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         const res = await fetch("/api/providers/validate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ provider, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
+          body: JSON.stringify({ provider, apiKey: isMuseCli ? "" : formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
         });
         const data = await res.json();
         isValid = !!data.valid;
@@ -198,7 +206,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
 
       await onSave({
         name: formData.name || (isOllamaLocal ? "Ollama Local" : ""),
-        apiKey: formData.apiKey,
+        apiKey: isMuseCli ? "" : formData.apiKey,
         defaultModel: isCompatible ? formData.defaultModel.trim() : undefined,
         priority: formData.priority,
         proxyPoolId: formData.proxyPoolId === NONE_PROXY_POOL_VALUE ? null : formData.proxyPoolId,
@@ -269,7 +277,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       <div className="flex flex-col gap-4">
         {/* Mode switcher. Hidden for AWS credentials: bulk lines carry only a key, so a
             Bedrock entry would be saved with no access key id or profile and never work. */}
-        {!usesAwsCredentialForm && (
+        {!usesAwsCredentialForm && !supportsMuseCli && (
           <div className="flex gap-2">
             <Button size="sm" variant={mode === "single" ? "primary" : "ghost"} onClick={() => { setMode("single"); setBulkResult(null); }}>Single</Button>
             <Button size="sm" variant={mode === "bulk" ? "primary" : "ghost"} onClick={() => { setMode("bulk"); setBulkResult(null); }}>Bulk Add</Button>
@@ -346,7 +354,23 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
             </Button>
           </div>
         )}
-        {!isOllamaLocal && (
+        {supportsMuseCli && (
+          <Select
+            label="Connection Type"
+            value={museTransport}
+            onChange={(e) => setMuseTransport(e.target.value)}
+            options={[
+              { value: "apikey", label: "API Key / Subscription Key (api.meta.ai)" },
+              { value: "muse-cli", label: "Local Muse Code CLI (signed-in muse CLI, no key)" },
+            ]}
+          />
+        )}
+        {isMuseCli && (
+          <p className="text-xs text-text-muted">
+            Drives the signed-in <code>muse</code> CLI on this 9router machine through <code>@muse-code/sdk</code> (<code>muse serve</code>). Run <code>muse auth login</code> first. No key is stored. Text-only for now; requests with tools return HTTP 400.
+          </p>
+        )}
+        {!isOllamaLocal && !isMuseCli && (
           <div className="flex gap-2">
             <Input
               label={credentialLabel}

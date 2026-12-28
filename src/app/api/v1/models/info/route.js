@@ -69,9 +69,11 @@ async function lookup(fullId, requestedKind) {
 
   // PROVIDER_MODELS lookup (by alias key, fallback to providerId)
   const list = PROVIDER_MODELS[alias] || PROVIDER_MODELS[providerId] || [];
+  // Static Ollama ids may carry a `:cloud` tag that the canonical request id has lost.
+  const matchesId = (x) => x.id === modelId || (providerId === "ollama" && normalizeOllamaCloudModelId(x.id) === modelId);
   const m = requestedKind
-    ? list.find((x) => x.id === modelId && getModelKind(x, "llm") === requestedKind)
-    : list.find((x) => x.id === modelId);
+    ? list.find((x) => matchesId(x) && getModelKind(x, "llm") === requestedKind)
+    : list.find(matchesId);
   if (m) {
     const kind = getModelKind(m, "llm");
     return buildInfo({ alias, providerId, model: m, kind, providerInfo });

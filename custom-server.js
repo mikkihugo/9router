@@ -14,10 +14,48 @@ const PEER_TOKEN = crypto.randomBytes(24).toString("hex");
 process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
 
 let backgroundRefreshStarted = false;
+let stopBackgroundRefresh = null;
+
+// Category-only error label for logs: validated name/code tokens only, never
+// error.message (which can embed proxy URLs or credentials).
+function describeErrorCategory(error) {
+  const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/i.test(error.code) ? error.code : null;
+  const name = typeof error?.name === "string" && /^[A-Za-z0-9_]+Error$/.test(error.name) ? error.name : "Error";
+  return code ? `${name} (${code})` : name;
+}
+
+// Build the SIGINT/SIGTERM handler independently of backgroundTokenRefresh so
+// the Muse CLI host is closed even when backgroundTokenRefresh fails to load
+// (e.g. the published standalone CLI, which has no src/ directory).
+function createShutdownHandler({ getStopBackgroundRefresh, closeMuseHost }) {
+  return async () => {
+    try {
+      getStopBackgroundRefresh?.()?.();
+    } catch (error) {
+      console.warn("[Shutdown] backgroundTokenRefresh stop failed:", describeErrorCategory(error));
+    }
+    try {
+      await closeMuseHost?.();
+    } catch (error) {
+      console.warn("[Shutdown] muse host close failed:", describeErrorCategory(error));
+    }
+  };
+}
 
 function startBackgroundTokenRefreshFromCustomServer() {
   if (backgroundRefreshStarted) return;
   backgroundRefreshStarted = true;
+  const stop = createShutdownHandler({
+    getStopBackgroundRefresh: () => stopBackgroundRefresh,
+    closeMuseHost: () => import(pathToFileURL(path.join(__dirname, "open-sse", "services", "museCliHost.js")).href)
+      .then((hostMod) => hostMod.closeMuseCliHost())
+      .catch((error) => {
+        console.warn("[Shutdown] muse host load/close failed:", describeErrorCategory(error));
+      }),
+  });
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+
   // Prefer source path (repo / standalone that still has src). Fail-open if missing
   // — initializeApp also starts the same scheduler when the Next app boots.
   const modPath = path.join(__dirname, "src", "sse", "services", "backgroundTokenRefresh.js");
@@ -25,23 +63,15 @@ function startBackgroundTokenRefreshFromCustomServer() {
     .then((m) => {
       try {
         m.startBackgroundTokenRefresh();
+        stopBackgroundRefresh = () => m.stopBackgroundTokenRefresh();
       } catch (e) {
-        console.error("[BackgroundTokenRefresh] start failed:", e && e.message ? e.message : e);
+        console.error("[BackgroundTokenRefresh] start failed:", describeErrorCategory(e));
       }
-      const stop = () => {
-        try {
-          m.stopBackgroundTokenRefresh();
-        } catch {
-          /* ignore */
-        }
-      };
-      process.once("SIGINT", stop);
-      process.once("SIGTERM", stop);
     })
     .catch((e) => {
       // Expected in published CLI standalone (src/ not on disk). App bootstrap covers it.
       if (process.env.DEBUG_BACKGROUND_TOKEN_REFRESH) {
-        console.error("[BackgroundTokenRefresh] import failed:", e && e.message ? e.message : e);
+        console.error("[BackgroundTokenRefresh] import failed:", describeErrorCategory(e));
       }
     });
 }
@@ -102,7 +132,7 @@ http.createServer = (...args) => {
       res.assignSocket(socket);
       res.once("finish", () => socket.end());
       Promise.resolve().then(() => wrapped(replay, res)).catch((error) => {
-        console.error("Failed to downgrade h2c request", error);
+        console.error("Failed to downgrade h2c request", describeErrorCategory(error));
         socket.destroy();
       });
     };
@@ -124,6 +154,8 @@ http.createServer = (...args) => {
   };
   return server;
 };
+
+module.exports = { createShutdownHandler };
 
 if (require.main === module) {
   const standalone = path.join(__dirname, "server.js");

@@ -5,6 +5,7 @@
  */
 
 import { readResponsesJsonChunk } from "../utils/responsesJsonIdleTimeout.js";
+import { MAX_UPSTREAM_RESPONSE_BYTES, UPSTREAM_BODY_TOO_LARGE_MESSAGE } from "../utils/upstreamBodyLimit.js";
 
 /**
  * Process a single SSE message and update state accordingly.
@@ -36,8 +37,22 @@ function processSSEMessage(msg, state) {
       state.usage.output_tokens = parsed.response.usage.output_tokens || 0;
       state.usage.total_tokens = parsed.response.usage.total_tokens || 0;
     }
+  } else if (eventType === "response.incomplete") {
+    state.status = "incomplete";
+    state.incompleteReason = parsed.response?.incomplete_details?.reason || "";
+    if (parsed.response?.usage) {
+      state.usage.input_tokens = parsed.response.usage.input_tokens || 0;
+      state.usage.output_tokens = parsed.response.usage.output_tokens || 0;
+      state.usage.total_tokens = parsed.response.usage.total_tokens || 0;
+    }
   } else if (eventType === "response.failed") {
     state.status = "failed";
+    state.error = parsed.response?.error || parsed.error || null;
+  } else if (eventType === "error") {
+    state.status = "failed";
+    state.error = parsed.error || (typeof parsed.message === "string"
+      ? { code: parsed.code, message: parsed.message, status: parsed.status }
+      : null);
   }
 }
 
@@ -46,9 +61,11 @@ const EMPTY_RESPONSE = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
 /**
  * Convert Responses API SSE stream to single JSON response
  * @param {ReadableStream} stream - SSE stream from provider
+ * @param {number} [maxBytes] - accumulated body limit; overflow cancels the
+ *   stream and returns a category-only failed response (no body content)
  * @returns {Promise<Object>} Final JSON response in Responses API format
  */
-export async function convertResponsesStreamToJson(stream) {
+export async function convertResponsesStreamToJson(stream, maxBytes = MAX_UPSTREAM_RESPONSE_BYTES) {
   if (!stream || typeof stream.getReader !== "function") {
     return { id: `resp_${Date.now()}`, object: "response", created_at: Math.floor(Date.now() / 1000), status: "failed", output: [], usage: { ...EMPTY_RESPONSE } };
   }
@@ -56,6 +73,7 @@ export async function convertResponsesStreamToJson(stream) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let bytes = 0;
 
   const state = {
     responseId: "",
@@ -69,6 +87,21 @@ export async function convertResponsesStreamToJson(stream) {
     while (true) {
       const { done, value } = await readResponsesJsonChunk(reader);
       if (done) break;
+
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return {
+          id: `resp_${Date.now()}`,
+          object: "response",
+          created_at: Math.floor(Date.now() / 1000),
+          status: "failed",
+          incomplete_details: null,
+          error: { message: UPSTREAM_BODY_TOO_LARGE_MESSAGE, type: "server_error", code: "upstream_body_too_large" },
+          output: [],
+          usage: { ...EMPTY_RESPONSE }
+        };
+      }
 
       buffer += decoder.decode(value, { stream: true });
       const messages = buffer.split("\n\n");
@@ -99,6 +132,8 @@ export async function convertResponsesStreamToJson(stream) {
     object: "response",
     created_at: state.created,
     status: state.status || "completed",
+    incomplete_details: state.status === "incomplete" ? { reason: state.incompleteReason || null } : null,
+    error: state.status === "failed" ? state.error || null : null,
     output,
     usage: state.usage
   };
