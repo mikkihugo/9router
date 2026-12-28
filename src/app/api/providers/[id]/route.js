@@ -7,6 +7,7 @@ import {
 } from "@/models";
 import { toProviderConnectionResponse, usesAwsCredentialForm } from "@/lib/providerConnectionResponse";
 import { normalizeServiceKinds } from "@/lib/connectionServiceKinds.js";
+import { resolveUsageCredentialUpdate } from "@/lib/usageCredential";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 
 function normalizeProxyConfig(body = {}) {
@@ -146,9 +147,22 @@ export async function PUT(request, { params }) {
       if (isAwsCredential && incomingProviderSpecificData.sessionToken === "") {
         delete incomingProviderSpecificData.sessionToken;
       }
+
+      // Usage credentials are write-only too: the browser never receives the stored
+      // value, so a blank field means "keep what is stored" and the required fields
+      // are checked against the merged credential, not against the patch alone.
+      const credentialUpdate = resolveUsageCredentialUpdate(
+        existing.provider,
+        existing.providerSpecificData,
+        incomingProviderSpecificData,
+      );
+      if (credentialUpdate.error) {
+        return NextResponse.json({ error: credentialUpdate.error }, { status: 400 });
+      }
+
       updateData.providerSpecificData = {
         ...(existing.providerSpecificData || {}),
-        ...incomingProviderSpecificData,
+        ...credentialUpdate.patch,
       };
       if (isAwsCredential && incomingProviderSpecificData.sessionToken === null) {
         delete updateData.providerSpecificData.sessionToken;
