@@ -212,18 +212,9 @@ export async function GET(request, { params }) {
         return NextResponse.json(result);
       }
       if (provider === "chatgpt") {
-        const result = await startChatGptProxy();
-        let serverSide = false;
-        if (result.success) {
-          serverSide = registerChatGptSession({
-            state: searchParams.get("state"),
-            codeVerifier: searchParams.get("code_verifier"),
-            redirectUri: searchParams.get("redirect_uri"),
-            nonce: searchParams.get("nonce"),
-            reconnectConnectionId: searchParams.get("reconnect_connection_id"),
-          });
-        }
-        return NextResponse.json({ ...result, serverSide });
+        // Only the listener starts here; the session (with the PKCE verifier)
+        // is registered by POST /register-session so the verifier never sits in a URL.
+        return NextResponse.json(await startChatGptProxy());
       }
       if (provider === "google-ai-plan") {
         // RFC 8252 loopback redirect on a random 127.0.0.1 port.
@@ -237,19 +228,12 @@ export async function GET(request, { params }) {
       if (!appPort) {
         return NextResponse.json({ error: "Missing app_port" }, { status: 400 });
       }
-      const state = searchParams.get("state");
-      const codeVerifier = searchParams.get("code_verifier");
-      const redirectUri = searchParams.get("redirect_uri");
       const result = provider === "xai"
         ? await startXaiProxy(Number(appPort))
         : await startCodexProxy(Number(appPort));
-      let serverSide = false;
-      if (result.success && state && codeVerifier && redirectUri) {
-        serverSide = provider === "xai"
-          ? registerXaiSession({ state, codeVerifier, redirectUri })
-          : registerCodexSession({ state, codeVerifier, redirectUri });
-      }
-      return NextResponse.json({ ...result, serverSide });
+      // Only the listener starts here; the session (with the PKCE verifier) is
+      // registered by POST /register-session, never through a URL.
+      return NextResponse.json(result);
     }
 
     if (action === "poll-status") {
@@ -454,6 +438,19 @@ export async function POST(request, { params }) {
       if (provider === "trae") ok = registerTraeSession({ state });
       else if (provider === "windsurf") ok = registerWindsurfSession({ state });
       else if (provider === "zed") ok = registerZedSession({ state, codeVerifier: body?.codeVerifier, systemId: body?.systemId });
+      else if (provider === "codex" || provider === "xai") {
+        const register = provider === "xai" ? registerXaiSession : registerCodexSession;
+        ok = register({ state, codeVerifier: body?.codeVerifier, redirectUri: body?.redirectUri });
+      }
+      else if (provider === "chatgpt") {
+        ok = registerChatGptSession({
+          state,
+          codeVerifier: body?.codeVerifier,
+          redirectUri: body?.redirectUri,
+          nonce: body?.nonce,
+          reconnectConnectionId: body?.reconnectConnectionId,
+        });
+      }
       else if (provider === "google-ai-plan") {
         ok = registerGoogleAiPlanSession({
           state,
@@ -462,7 +459,7 @@ export async function POST(request, { params }) {
           reconnectConnectionId: body?.reconnectConnectionId,
         });
       }
-      else return NextResponse.json({ error: "register-session only supported for trae/windsurf/zed/google-ai-plan" }, { status: 400 });
+      else return NextResponse.json({ error: "register-session only supported for trae/windsurf/zed/codex/xai/chatgpt/google-ai-plan" }, { status: 400 });
       return NextResponse.json({ success: ok });
     }
 

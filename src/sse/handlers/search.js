@@ -20,8 +20,9 @@ import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAc
  * Provider IS the model (no model field). Mirrors handleEmbeddings auth + fallback flow.
  *
  * @param {Request} request
+ * @param {{ trustedLocal?: boolean }} [options] trustedLocal skips the API-key check; only for callers already proven loopback by isLocalRequest
  */
-export async function handleSearch(request) {
+export async function handleSearch(request, { trustedLocal = false } = {}) {
   let body;
   try {
     body = await request.json();
@@ -47,7 +48,7 @@ export async function handleSearch(request) {
 
   // Enforce API key if enabled in settings
   const settings = await getSettings();
-  if (settings.requireApiKey) {
+  if (settings.requireApiKey && !trustedLocal) {
     if (!apiKey) {
       log.warn("AUTH", "Missing API key (requireApiKey=true)");
       return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
@@ -170,12 +171,12 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
     // Provider that actually owns the connection in use — differs from
     // providerId once we fall back, and error locks must be attributed to it.
     let credentialProviderId = providerId;
-    let credentials = await getProviderCredentials(providerId, excludeConnectionIds, searchLockKey);
+    let credentials = await getProviderCredentials(providerId, excludeConnectionIds, searchLockKey, { serviceKind: "webSearch" });
 
     // Fall back to the related chat provider's credentials when this search
     // provider has none of its own (one key, chat + search).
     if (!credentials && fallbackProviderId) {
-      credentials = await getProviderCredentials(fallbackProviderId, excludeConnectionIds, searchLockKey);
+      credentials = await getProviderCredentials(fallbackProviderId, excludeConnectionIds, searchLockKey, { serviceKind: "webSearch" });
       if (credentials) {
         credentialProviderId = fallbackProviderId;
         log.info("AUTH", `\x1b[32m${providerId} reusing ${fallbackProviderId} credentials\x1b[0m`);

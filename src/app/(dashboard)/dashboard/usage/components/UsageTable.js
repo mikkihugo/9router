@@ -209,23 +209,23 @@ export default function UsageTable({
           </thead>
           <tbody className="divide-y divide-border-subtle">
             {groupedData.map((group) => (
-              <Fragment key={group.groupKey}>
+              <Fragment key={group.groupId ?? group.groupKey}>
                 {/* Group summary row */}
                 <tr
                   className="group-summary cursor-pointer transition-colors hover:bg-white/40 dark:hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   tabIndex={0}
-                  aria-expanded={expanded.has(group.groupKey)}
-                  onClick={() => toggleGroup(group.groupKey)}
+                  aria-expanded={expanded.has(group.groupId ?? group.groupKey)}
+                  onClick={() => toggleGroup(group.groupId ?? group.groupKey)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      toggleGroup(group.groupKey);
+                      toggleGroup(group.groupId ?? group.groupKey);
                     }
                   }}
                 >
                   <td className="px-3 py-2.5">
                     <div className="flex items-center gap-2">
-                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full lg-inset transition-transform ${expanded.has(group.groupKey) ? "rotate-90" : ""}`}>
+                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full lg-inset transition-transform ${expanded.has(group.groupId ?? group.groupKey) ? "rotate-90" : ""}`}>
                         <span className="material-symbols-outlined text-[15px] leading-none text-text-muted">
                           chevron_right
                         </span>
@@ -242,7 +242,7 @@ export default function UsageTable({
                   <ValueCells item={group.summary} viewMode={viewMode} isSummary />
                 </tr>
                 {/* Detail rows */}
-                {expanded.has(group.groupKey) && group.items.map((item) => (
+                {expanded.has(group.groupId ?? group.groupKey) && group.items.map((item) => (
                   <tr
                     key={`detail-${item.key}`}
                     className="group-detail transition-colors hover:bg-white/25 dark:hover:bg-white/[0.03] [&>td:first-child]:pl-11"

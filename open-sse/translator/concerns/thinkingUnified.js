@@ -20,7 +20,12 @@ const FORMAT_TO_NATIVE = {
   antigravity: "gemini-budget",
   kiro: "kiro",
   commandcode: "commandcode",
+  ollama: "ollama",
 };
+
+// Ollama's /api/chat reads only `think`: a boolean, or a level for the gpt-oss family.
+const OLLAMA_THINK_LEVELS = ["low", "medium", "high"];
+const OLLAMA_LEVEL_THINK_MODEL = /(^|\/)gpt-oss/;
 
 // Strip a trailing thinking suffix "model(value)" → "model" (no-op when absent).
 export function stripThinkingSuffix(model) {
@@ -133,6 +138,8 @@ const isOpenAICompatibleNode = (provider) => String(provider || "").startsWith("
 
 function resolveFormat(targetFormat, model, provider) {
   if (targetFormat === "commandcode") return "commandcode";
+  // Ollama ignores every other thinking field, whatever the model's own format is.
+  if (targetFormat === "ollama") return "ollama";
   // A multi-endpoint provider can declare, per transports[] entry, the thinking shape that
   // endpoint accepts. It wins over the model's thinkingFormat, which describes the Chat wire:
   // strict /responses upstreams (Meta, OpenCode Go) reject Chat-shaped reasoning_effort /
@@ -264,6 +271,7 @@ function stripAll(body) {
   delete body.enable_thinking;
   delete body.thinking_budget;
   delete body.output_config;
+  delete body.think;
   if (body.generationConfig) delete body.generationConfig.thinkingConfig;
   if (body.request?.generationConfig) delete body.request.generationConfig.thinkingConfig;
   if (body.params && typeof body.params === "object") {
@@ -443,6 +451,14 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       if (level) body.reasoning_effort = level;
       break;
     }
+    case "ollama": {
+      // think:false turns thinking off; gpt-oss takes a level, other models true.
+      if (none && canDisable) { body.think = false; break; }
+      const level = toLevel(eff);
+      const ollamaLevel = level === "minimal" ? "low" : ["xhigh", "max", "ultra"].includes(level) ? "high" : level;
+      body.think = OLLAMA_LEVEL_THINK_MODEL.test(model) && OLLAMA_THINK_LEVELS.includes(ollamaLevel) ? ollamaLevel : true;
+      break;
+    }
     case "kiro":
       // Kiro thinking handled via system-tag injection in openai-to-kiro.js; no body field here.
       break;
@@ -493,6 +509,14 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
   stripAll(body);
+  // Meta rejects reasoning_effort:"none" with HTTP 400 on Chat Completions for
+  // Wonder, Spark and Ember (dev.meta.ai/docs/reasoning). Omit the parameter so
+  // the request runs at the model's default effort instead; the Responses wire
+  // already omits reasoning for "none".
+  if (provider === "muse" && fmt === "openai" && cfg.mode === "none" && caps.thinkingCanDisable !== false) {
+    delete body.reasoning_effort;
+    return body;
+  }
   applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), targetFormat);
   return body;
 }

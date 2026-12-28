@@ -5,6 +5,7 @@
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
 import { classifyClaudeError } from "../utils/claudeCloaking.js";
 import { isRequestScopedErrorResponse, unavailableResponse } from "../utils/error.js";
+import { getRequestErrorCode } from "../utils/upstreamBodyLimit.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { parseModel } from "./model.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
@@ -588,7 +589,7 @@ export async function handleComboChat({
             cooldownMs: claudeError.cooldownMs || 0,
             requestScoped: claudeError.requestScoped === true,
           }
-        : checkFallbackError(result.status, errorText, 0, provider);
+        : checkFallbackError(result.status, errorText, 0, provider, getRequestErrorCode(result));
 
       const { shouldFallback, cooldownMs } = fallback;
       const requestScoped = localRequestError || fallback.requestScoped;

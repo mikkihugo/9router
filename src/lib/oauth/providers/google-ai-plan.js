@@ -34,7 +34,32 @@ function takeNonce(state) {
 // Google re-issues a refresh token (and re-grants the plan scope) only with
 // fresh consent. Ask for it after a short grant; omit it otherwise so a browser
 // that is already signed in goes straight back to the app.
-let reconsent = { required: false, email: null };
+//
+// The consent hint belongs to the attempt that failed: it is kept under that
+// attempt's state and handed only to a retry that names it. A global hint
+// would put one account's email into every later authorize URL, for every
+// account on the host.
+const RECONSENT_TTL_MS = 10 * 60 * 1000;
+const pendingReconsents = new Map();
+
+function rememberReconsent(state, email) {
+  if (!state) return;
+  const now = Date.now();
+  for (const [key, entry] of pendingReconsents) {
+    if (now - entry.createdAt > RECONSENT_TTL_MS) pendingReconsents.delete(key);
+  }
+  pendingReconsents.set(state, { email: email || null, createdAt: now });
+}
+
+// One-shot: the hint is spent by the retry it was recorded for, so it can
+// never reach a later attempt that happens to reuse the account.
+function takeReconsent(state) {
+  const entry = state ? pendingReconsents.get(state) : null;
+  if (!entry) return null;
+  pendingReconsents.delete(state);
+  if (Date.now() - entry.createdAt > RECONSENT_TTL_MS) return null;
+  return entry;
+}
 
 // ID token arrives over TLS straight from the token endpoint, so only claims are checked (OIDC Core §3.1.3.7)
 function verifyIdToken(idToken, clientId, nonce) {
@@ -60,9 +85,12 @@ const googleAiPlan = {
   buildAuthUrl: (config, redirectUri, state, codeChallenge, meta = {}) => {
     const nonce = randomBytes(32).toString("base64url");
     rememberNonce(state, nonce);
+    // A retry of a failed grant names the attempt it retries, and only that
+    // attempt carries a consent hint (and the email behind it).
+    const reconsent = takeReconsent(meta.reconsentState);
     // Re-login replacing an existing grant must always come back with a fresh
     // refresh token, so it asks consent up front instead of failing once.
-    const forceConsent = reconsent.required || meta.forceConsent === "1" || meta.forceConsent === true;
+    const forceConsent = !!reconsent || meta.forceConsent === "1" || meta.forceConsent === true;
     const params = new URLSearchParams({
       client_id: config.clientId,
       redirect_uri: redirectUri,
@@ -76,7 +104,7 @@ const googleAiPlan = {
     });
     if (forceConsent) {
       params.set("prompt", "consent");
-      if (reconsent.email) params.set("login_hint", reconsent.email);
+      if (reconsent?.email) params.set("login_hint", reconsent.email);
     }
     return `${config.authorizeUrl}?${params.toString()}`;
   },
@@ -92,14 +120,15 @@ const googleAiPlan = {
     const identity = verifyIdToken(tokens.id_token, config.clientId, nonce);
 
     if (!tokens.refresh_token) {
-      reconsent = { required: true, email: identity.email };
+      rememberReconsent(state, identity.email);
       throw new Error("Google didn't return a refresh token. Sign in again and approve access.");
     }
     if (!String(tokens.scope || "").split(" ").includes(GOOGLE_AI_PLAN_QUOTA_SCOPE)) {
-      reconsent = { required: true, email: identity.email };
+      rememberReconsent(state, identity.email);
       throw new Error("Google didn't grant access to your Google AI plan. Sign in again and approve access.");
     }
-    reconsent = { required: false, email: null };
+    // The attempt succeeded, so it needs no consent hint any more.
+    pendingReconsents.delete(state);
 
     // Refresh once right away so a bad key or proof fails now instead of an hour later
     const refreshed = await refreshGoogleAiPlanToken({
