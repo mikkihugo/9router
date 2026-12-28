@@ -17,6 +17,7 @@ import { appendPxpipeEvent } from "@/lib/pxpipe/events.js";
 import { errorResponse, requestScopedErrorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { classifyClaudeError } from "open-sse/utils/claudeCloaking.js";
 import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
+import { getRequestErrorCode } from "open-sse/utils/upstreamBodyLimit.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
 import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy } from "open-sse/services/capacityAdapter.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
@@ -30,6 +31,7 @@ import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
 import { detectClientTool } from "open-sse/utils/clientDetector.js";
+import { requestUsesClientTools } from "open-sse/services/museCli.js";
 import { CLAUDE_COMPACT_HEADER, CLAUDE_COMPACT_TRIGGERS, isValidClaudeCompactModel } from "@/shared/constants/cliTools.js";
 
 function getClaudeCompactModel({ headers, endpoint }, body) {
@@ -316,7 +318,14 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   let lastHeaders = null;
 
   while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model });
+    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, {
+      requestedModel: requestedModel || model,
+      serviceKind: "llm",
+      // A transport without a client-tool contract (muse-cli over MSP) must be
+      // skipped here, not attempted and refused: its 400 would end this member's
+      // turn while the subscription connection is only briefly locked.
+      requiresClientTools: requestUsesClientTools(body),
+    });
 
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited) {
@@ -423,9 +432,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // Exhausted Antigravity model is blocked only in RAM cache until upstream resetAt.
     // Do not persist a modelLock_* for this path.
+    const requestErrorCode = getRequestErrorCode(result.response);
     const shouldFallback = provider === "antigravity" && quotaResetMs
       ? true
-      : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs)).shouldFallback;
+      : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs, requestErrorCode)).shouldFallback;
 
     if (shouldFallback) {
       log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} UNAVAILABLE (${result.status}) → NEXT ACCOUNT`);

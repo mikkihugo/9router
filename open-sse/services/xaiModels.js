@@ -23,6 +23,7 @@ import { deriveModelName } from "../providers/models/namePatterns.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { refreshProviderCredentials } from "./oauthCredentialManager.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { describeFailure } from "../utils/describeFailure.js";
 
 export const XAI_MODELS_URL = "https://api.x.ai/v1/models";
 
@@ -70,7 +71,9 @@ function pruneExpiredCatalogs(now = Date.now()) {
 function rememberCatalog(token, models) {
   const now = Date.now();
   pruneExpiredCatalogs(now);
-  catalogCache.set(cacheKey(token), { expiresAt: now + CACHE_TTL_MS, models });
+  const key = cacheKey(token);
+  catalogCache.delete(key);
+  catalogCache.set(key, { expiresAt: now + CACHE_TTL_MS, models });
   // The oldest entry leaves when the cap is reached.
   while (catalogCache.size > MAX_CACHED_ACCOUNTS) {
     const oldest = catalogCache.keys().next().value;
@@ -78,12 +81,17 @@ function rememberCatalog(token, models) {
   }
 }
 
-// Error messages can quote response bodies, addresses or proxy credentials, so
-// only the category is reported.
-function describeFailure(error) {
-  if (error instanceof SyntaxError) return "invalid JSON in response";
-  if (error?.name === "AbortError" || error?.name === "TimeoutError") return "timed out";
-  return "request failed";
+// A failed discovery is remembered for a short cooldown. The map is capped like
+// the catalog cache: credentials that fail once and never return must not grow
+// it without bound.
+function rememberFailure(key, warning) {
+  const now = Date.now();
+  pruneExpiredCatalogs(now);
+  failureCache.delete(key);
+  failureCache.set(key, { until: now + FAILURE_COOLDOWN_MS, warning });
+  while (failureCache.size > MAX_CACHED_ACCOUNTS) {
+    failureCache.delete(failureCache.keys().next().value);
+  }
 }
 
 class XaiDiscoveryTimeoutError extends Error {
@@ -318,6 +326,9 @@ export async function resolveXaiModels(credentials, options = {}) {
     proxyOptions,
   );
 
+  // A refresh rotates the token, and the next listing reads the rotated one, so
+  // the outcome is recorded under every key this discovery used.
+  const keys = new Set([key]);
   const discovery = (async () => { try {
     return await withDiscoveryTimeout(async (signal) => {
       let response = await request(accessToken, signal);
@@ -325,6 +336,7 @@ export async function resolveXaiModels(credentials, options = {}) {
         const refreshed = await refreshProviderCredentials("xai", credentials, log);
         if (refreshed?.accessToken) {
           accessToken = refreshed.accessToken;
+          keys.add(cacheKey(accessToken));
           try {
             await onCredentialsRefreshed?.(refreshed);
           } catch (error) {
@@ -348,8 +360,10 @@ export async function resolveXaiModels(credentials, options = {}) {
   } catch (error) {
     return { models: [], warning: `xAI model discovery failed: ${describeFailure(error)}` };
   } })().then((result) => {
-    if (result.models.length) failureCache.delete(key);
-    else failureCache.set(key, { until: Date.now() + FAILURE_COOLDOWN_MS, warning: result.warning });
+    for (const usedKey of keys) {
+      if (result.models.length) failureCache.delete(usedKey);
+      else rememberFailure(usedKey, result.warning);
+    }
     return result;
   }).finally(() => inFlightDiscoveries.delete(key));
   inFlightDiscoveries.set(key, discovery);

@@ -1,4 +1,5 @@
 import { ERROR_RULES, BACKOFF_CONFIG, TRANSIENT_COOLDOWN_MS } from "../config/errorConfig.js";
+import { UPSTREAM_BODY_TOO_LARGE_CODE } from "../utils/upstreamBodyLimit.js";
 
 /**
  * Calculate exponential backoff cooldown for rate limits (429)
@@ -18,7 +19,7 @@ export function getQuotaCooldown(backoffLevel = 0) {
  * @param {number} status - HTTP status code
  * @param {string} errorText - Error message text
  * @param {number} backoffLevel - Current backoff level for exponential backoff
- * @returns {{ shouldFallback: boolean, cooldownMs: number, newBackoffLevel?: number, requestScoped?: boolean }}
+ * @returns {{ shouldFallback: boolean, cooldownMs: number, newBackoffLevel?: number, requestScoped?: boolean, accountWide?: boolean }}
  *
  * `shouldFallback` answers "is the CREDENTIAL at fault?" (account rotation).
  * `requestScoped` answers "is the REQUEST itself what this member rejected?"
@@ -26,7 +27,14 @@ export function getQuotaCooldown(backoffLevel = 0) {
  * validation 400 means the credential is healthy but this member cannot serve
  * this request, so combo rotation must still try the next member.
  */
-export function checkFallbackError(status, errorText, backoffLevel = 0, provider = null) {
+export function checkFallbackError(status, errorText, backoffLevel = 0, provider = null, requestErrorCode = null) {
+  // Structured marker only. A body-too-large result is a property of this
+  // request/upstream response, not the credential; never classify from the
+  // error text, because an upstream error body can contain any phrase.
+  if (requestErrorCode === UPSTREAM_BODY_TOO_LARGE_CODE) {
+    return { shouldFallback: false, cooldownMs: 0, requestScoped: true };
+  }
+
   const lowerError = errorText
     ? (typeof errorText === "string" ? errorText : JSON.stringify(errorText)).toLowerCase()
     : "";
@@ -43,6 +51,7 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
         shouldFallback: true,
         cooldownMs: rule.cooldownMs,
         modelScoped: Boolean(rule.modelScoped),
+        accountWide: Boolean(rule.accountWide),
       };
     }
 

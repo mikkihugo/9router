@@ -1244,14 +1244,16 @@ export function startChatGptProxy() {
       const errorParam = url.searchParams.get("error");
       const session = state ? chatgptPendingExchanges.get(state) : null;
 
-      // Keep the issued registration even if this exchange fails.
-      if (clientId) rememberChatGptClientId(clientId);
-
+      // A callback is trusted only once its state matches a pending sign-in:
+      // nothing in it, the client id included, may change process state before.
       if (!session) {
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(false, "This sign-in expired or was not started here. Start again."));
         return;
       }
+
+      // Keep the issued registration even if this exchange fails.
+      if (clientId) rememberChatGptClientId(clientId);
 
       let keepListening = false;
       try {

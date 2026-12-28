@@ -390,6 +390,38 @@ describe("resolveXaiModels cache", () => {
     expect(results.map((result) => result.models.length)).toEqual([6, 6, 6]);
   });
 
+  it("test_failed_listing_when_more_accounts_fail_than_the_cap_forgets_the_oldest", async () => {
+    const fetchFn = vi.fn(async () => jsonResponse({}, 500));
+    for (let index = 0; index <= MAX_CACHED_ACCOUNTS; index += 1) {
+      await resolveXaiModels({ apiKey: `failing-${index}` }, { fetchFn });
+    }
+    const calls = fetchFn.mock.calls.length;
+    await resolveXaiModels({ apiKey: `failing-${MAX_CACHED_ACCOUNTS}` }, { fetchFn });
+    expect(fetchFn.mock.calls.length).toBe(calls);
+    await resolveXaiModels({ apiKey: "failing-0" }, { fetchFn });
+    expect(fetchFn.mock.calls.length).toBe(calls + 1);
+  });
+
+  it("test_listing_when_the_retry_after_a_refresh_fails_reports_the_status_and_cools_down", async () => {
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ error: "expired" }, 401))
+      .mockResolvedValueOnce(jsonResponse({ error: "down" }, 500));
+    refreshProviderCredentials.mockResolvedValue({ accessToken: "new-token" });
+    const credentials = { accessToken: "old-token", refreshToken: "refresh-token" };
+
+    const first = await resolveXaiModels(credentials, { fetchFn });
+    const second = await resolveXaiModels(credentials, { fetchFn });
+    // The next listing reads the rotated token from the store.
+    const rotated = await resolveXaiModels({ accessToken: "new-token", refreshToken: "refresh-token" }, { fetchFn });
+
+    expect(first.models).toEqual([]);
+    expect(first.warning).toContain("500");
+    expect(second.warning).toBe(first.warning);
+    expect(rotated.warning).toBe(first.warning);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(refreshProviderCredentials).toHaveBeenCalledTimes(1);
+  });
+
   it("test_expired_entry_when_another_listing_is_cached_is_dropped", async () => {
     vi.useFakeTimers();
     const fetchFn = vi.fn(async () => jsonResponse(SAMPLE_XAI_MODELS_PAYLOAD));

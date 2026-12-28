@@ -54,11 +54,13 @@ export function createResponsesLogger(model, logsDir = null) {
 export function createResponsesApiTransformStream(logger = null) {
   const state = {
     seq: 0,
+    nextOutputIndex: 0,
     responseId: `resp_${Date.now()}`,
     created: Math.floor(Date.now() / 1000),
     started: false,
     msgTextBuf: {},
     msgItemAdded: {},
+    msgOutputIndex: {},
     msgContentAdded: {},
     msgItemDone: {},
     reasoningId: "",
@@ -70,6 +72,7 @@ export function createResponsesApiTransformStream(logger = null) {
     funcArgsBuf: {},
     funcNames: {},
     funcCallIds: {},
+    funcOutputIndex: {},
     funcArgsDone: {},
     funcItemDone: {},
     buffer: "",
@@ -77,7 +80,12 @@ export function createResponsesApiTransformStream(logger = null) {
   };
 
   const encoder = new TextEncoder();
-  const nextSeq = () => ++state.seq;
+  const nextSeq = () => state.seq++;
+  const allocateOutputIndex = () => {
+    const outputIndex = state.nextOutputIndex;
+    state.nextOutputIndex += 1;
+    return outputIndex;
+  };
   
   const emit = (controller, eventType, data) => {
     data.sequence_number = nextSeq();
@@ -90,14 +98,15 @@ export function createResponsesApiTransformStream(logger = null) {
   const startReasoning = (controller, idx) => {
     if (!state.reasoningId) {
       state.reasoningId = `rs_${state.responseId}_${idx}`;
-      state.reasoningIndex = idx;
+      state.reasoningIndex = allocateOutputIndex();
       
       emit(controller, "response.output_item.added", {
         type: "response.output_item.added",
-        output_index: idx,
+        output_index: state.reasoningIndex,
         item: {
           id: state.reasoningId,
           type: "reasoning",
+          status: "in_progress",
           summary: []
         }
       });
@@ -105,7 +114,7 @@ export function createResponsesApiTransformStream(logger = null) {
       emit(controller, "response.reasoning_summary_part.added", {
         type: "response.reasoning_summary_part.added",
         item_id: state.reasoningId,
-        output_index: idx,
+        output_index: state.reasoningIndex,
         summary_index: 0,
         part: { type: "summary_text", text: "" }
       });
@@ -151,6 +160,7 @@ export function createResponsesApiTransformStream(logger = null) {
         item: {
           id: state.reasoningId,
           type: "reasoning",
+          status: "completed",
           summary: [{ type: "summary_text", text: state.reasoningBuf }]
         }
       });
@@ -162,11 +172,12 @@ export function createResponsesApiTransformStream(logger = null) {
       state.msgItemDone[idx] = true;
       const fullText = state.msgTextBuf[idx] || "";
       const msgId = `msg_${state.responseId}_${idx}`;
+      const outputIndex = state.msgOutputIndex[idx];
 
       emit(controller, "response.output_text.done", {
         type: "response.output_text.done",
         item_id: msgId,
-        output_index: parseInt(idx),
+        output_index: outputIndex,
         content_index: 0,
         text: fullText,
         logprobs: []
@@ -175,17 +186,18 @@ export function createResponsesApiTransformStream(logger = null) {
       emit(controller, "response.content_part.done", {
         type: "response.content_part.done",
         item_id: msgId,
-        output_index: parseInt(idx),
+        output_index: outputIndex,
         content_index: 0,
         part: { type: "output_text", annotations: [], logprobs: [], text: fullText }
       });
 
       emit(controller, "response.output_item.done", {
         type: "response.output_item.done",
-        output_index: parseInt(idx),
+        output_index: outputIndex,
         item: {
           id: msgId,
           type: "message",
+          status: "completed",
           content: [{ type: "output_text", annotations: [], logprobs: [], text: fullText }],
           role: "assistant"
         }
@@ -197,20 +209,22 @@ export function createResponsesApiTransformStream(logger = null) {
     const callId = state.funcCallIds[idx];
     if (callId && !state.funcItemDone[idx]) {
       const args = state.funcArgsBuf[idx] || "{}";
+      const outputIndex = state.funcOutputIndex[idx];
       
       emit(controller, "response.function_call_arguments.done", {
         type: "response.function_call_arguments.done",
         item_id: `fc_${callId}`,
-        output_index: parseInt(idx),
+        output_index: outputIndex,
         arguments: args
       });
 
       emit(controller, "response.output_item.done", {
         type: "response.output_item.done",
-        output_index: parseInt(idx),
+        output_index: outputIndex,
         item: {
           id: `fc_${callId}`,
           type: "function_call",
+          status: "completed",
           arguments: args,
           call_id: callId,
           name: state.funcNames[idx] || ""
@@ -338,12 +352,13 @@ export function createResponsesApiTransformStream(logger = null) {
             closeReasoning(controller);
             if (!state.msgItemAdded[idx]) {
               state.msgItemAdded[idx] = true;
+              state.msgOutputIndex[idx] = allocateOutputIndex();
               const msgId = `msg_${state.responseId}_${idx}`;
               
               emit(controller, "response.output_item.added", {
                 type: "response.output_item.added",
-                output_index: idx,
-                item: { id: msgId, type: "message", content: [], role: "assistant" }
+                output_index: state.msgOutputIndex[idx],
+                item: { id: msgId, type: "message", content: [], role: "assistant", status: "in_progress" }
               });
             }
 
@@ -353,7 +368,7 @@ export function createResponsesApiTransformStream(logger = null) {
               emit(controller, "response.content_part.added", {
                 type: "response.content_part.added",
                 item_id: `msg_${state.responseId}_${idx}`,
-                output_index: idx,
+                output_index: state.msgOutputIndex[idx],
                 content_index: 0,
                 part: { type: "output_text", annotations: [], logprobs: [], text: "" }
               });
@@ -362,7 +377,7 @@ export function createResponsesApiTransformStream(logger = null) {
             emit(controller, "response.output_text.delta", {
               type: "response.output_text.delta",
               item_id: `msg_${state.responseId}_${idx}`,
-              output_index: idx,
+              output_index: state.msgOutputIndex[idx],
               content_index: 0,
               delta: content,
               logprobs: []
@@ -387,13 +402,15 @@ export function createResponsesApiTransformStream(logger = null) {
 
             if (!state.funcCallIds[tcIdx] && newCallId) {
               state.funcCallIds[tcIdx] = newCallId;
+              state.funcOutputIndex[tcIdx] = allocateOutputIndex();
               
               emit(controller, "response.output_item.added", {
                 type: "response.output_item.added",
-                output_index: tcIdx,
+                output_index: state.funcOutputIndex[tcIdx],
                 item: {
                   id: `fc_${newCallId}`,
                   type: "function_call",
+                  status: "in_progress",
                   arguments: "",
                   call_id: newCallId,
                   name: state.funcNames[tcIdx] || ""
@@ -409,7 +426,7 @@ export function createResponsesApiTransformStream(logger = null) {
                 emit(controller, "response.function_call_arguments.delta", {
                   type: "response.function_call_arguments.delta",
                   item_id: `fc_${refCallId}`,
-                  output_index: tcIdx,
+                  output_index: state.funcOutputIndex[tcIdx],
                   delta: tc.function.arguments
                 });
               }

@@ -1,13 +1,19 @@
 import ollama from '../providers/registry/ollama.js';
 import { parseSuffix, stripThinkingSuffix } from '../translator/concerns/thinkingUnified.js';
 
+// OLLAMA CLOUD side (upstream provider): the gateway is the CLIENT here. It reads
+// ollama.com /api/tags and /api/show to learn each Cloud model and its context length
+// (model_info["<architecture>.context_length"]). The opposite direction, the gateway
+// answering Ollama clients as a server, lives in ollamaServer.js / ollamaModelInfo.js.
+// Role map: top of open-sse/services/ollamaServer.js.
 // The public Cloud catalog is shared across connections; do not cache credentials.
 const BASE = 'https://ollama.com';
 const TTL_MS = 5 * 60 * 1000;
 const TIMEOUT_MS = 10_000;
 const RETRY_DELAY_MS = 5_000;
 const CONCURRENCY = 4;
-const STATIC_MODELS = new Map(ollama.models.map(model => [model.id, model]));
+// Keyed by canonical id: upstream's static list carries `:cloud` tags that live ids never have.
+const STATIC_MODELS = new Map(ollama.models.map(model => [normalizeOllamaCloudModelId(model.id), model]));
 let cached = null;
 let pending = null;
 
