@@ -30,7 +30,7 @@ function textFromResponsesMessageItem(item) {
  * Codex / Responses API may emit many alternating reasoning + message items.
  * Early message blocks often have empty output_text; the user-visible answer is usually in the last non-empty message.
  */
-function pickAssistantMessageForChatCompletion(output) {
+export function pickAssistantMessageForChatCompletion(output) {
   if (!Array.isArray(output)) return { msgItem: null, textContent: null };
   const messages = output.filter((item) => item?.type === "message");
   if (messages.length === 0) return { msgItem: null, textContent: null };
@@ -110,6 +110,28 @@ function chatCompletionToResponses(responseBody, customToolNames = null) {
       total_tokens: usage.total_tokens || (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
     },
   };
+}
+
+/**
+ * Read the function calls of a Responses output array as OpenAI tool_calls.
+ * Shared by the SSE and the JSON path: both turn a Responses output array into
+ * the tool_calls of a Chat Completions body.
+ */
+export function responsesFunctionCallsToToolCalls(output) {
+  // Function calls and custom tool calls: custom tools carry raw text in `input`;
+  // wrap it in the { input } schema used by the Chat -> Responses request
+  // translator (extractCustomToolInput reverses it).
+  const toolCallItems = (output || []).filter(item => item?.type === RESPONSES_ITEM.FUNCTION_CALL || item?.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL);
+  return toolCallItems.map((item, idx) => ({
+    id: item.call_id || `call_${item.name}_${Date.now()}_${idx}`,
+    type: "function",
+    function: {
+      name: item.name,
+      arguments: item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL
+        ? JSON.stringify({ input: typeof item.input === "string" ? item.input : (item.input == null ? "" : JSON.stringify(item.input)) })
+        : (typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}))
+    }
+  }));
 }
 
 /**
@@ -290,19 +312,7 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
       let finalResp;
 
       // Extract tool calls from Responses API output (function_call and custom_tool_call items).
-      // Custom tools carry raw text in `input`; wrap it in the { input } schema used
-      // by the Chat -> Responses request translator (extractCustomToolInput reverses it).
-      const toolCallItems = (jsonResponse.output || []).filter(item => item.type === RESPONSES_ITEM.FUNCTION_CALL || item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL);
-      const toolCalls = toolCallItems.map((item, idx) => ({
-        id: item.call_id || `call_${item.name}_${Date.now()}_${idx}`,
-        type: "function",
-        function: {
-          name: item.name,
-          arguments: item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL
-            ? JSON.stringify({ input: typeof item.input === "string" ? item.input : (item.input == null ? "" : JSON.stringify(item.input)) })
-            : (typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}))
-        }
-      }));
+      const toolCalls = responsesFunctionCallsToToolCalls(jsonResponse.output);
       const hasToolCalls = toolCalls.length > 0;
 
       if (sourceFormat === FORMATS.ANTIGRAVITY || sourceFormat === FORMATS.GEMINI || sourceFormat === FORMATS.GEMINI_CLI) {
