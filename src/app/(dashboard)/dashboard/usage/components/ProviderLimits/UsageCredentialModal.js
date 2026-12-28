@@ -29,13 +29,10 @@ export default function UsageCredentialModal({
     const providerSpecificData = {};
     for (const field of fields) {
       const value = (values[field.key] || "").trim();
-      if (!value) {
-        if (field.required) {
-          setError(`${field.label} is required.`);
-          return;
-        }
-        continue;
-      }
+      // Write-only credential: the browser never receives the stored value, so a
+      // blank field means "keep what is already saved". Only the server can tell
+      // whether the credential is complete, so it decides that, not this form.
+      if (!value) continue;
       providerSpecificData[field.key] = value;
     }
     if (Object.keys(providerSpecificData).length === 0) {
